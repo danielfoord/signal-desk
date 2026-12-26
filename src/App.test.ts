@@ -163,6 +163,25 @@ describe("the window", () => {
     expect(await screen.findByText(/Too few signals/)).toBeTruthy();
   });
 
+  it("gives a new position a size, and no figures without a stop", async () => {
+    const api = fakeApi();
+    await open(api);
+    const size = await screen.findByRole("region", { name: "Position size" });
+    expect(size.textContent).toMatch(/12\.5%.*1\.00%/);
+    const { chart, backtest } = api;
+    api.chart = async (...of) => {
+      const view = await chart(...of);
+      return { ...view, backtest: null, without_stop: 1, signal: { ...view.signal!, size: null } };
+    };
+    api.backtest = async (...of) => ({ ...(await backtest(...of)), stats: null, without_stop: 3, curve: [] });
+    await click("4H");
+    expect(await screen.findByText("No stop, so no size.")).toBeTruthy();
+    expect(screen.getByText(/1 position has no stop/)).toBeTruthy();
+    await click("Backtest");
+    expect((await screen.findByText("No account figures.")).parentElement!.textContent).toContain("3 positions have no stop");
+    expect(screen.queryByText("Account return")).toBeNull();
+  });
+
   it("says how far a sign-in is", async () => {
     const api = fakeApi();
     let step: Parameters<typeof api.signIn>[0] = () => {};
@@ -182,6 +201,16 @@ describe("the window", () => {
     expect(await screen.findByRole("button", { name: "Finish in your browser…" })).toBeTruthy();
     fail("it broke");
     expect(await screen.findByRole("button", { name: "Sign in to Claude" })).toBeTruthy();
+  });
+
+  it("saves the limits on size", async () => {
+    const api = fakeApi();
+    await open(api);
+    await click("Settings");
+    await fireEvent.input(await screen.findByLabelText("Risk per trade (%)"), { target: { value: "0.5" } });
+    await click("Save changes");
+    await screen.findByText("Saved.");
+    expect((await api.settings()).sizing).toEqual({ risk_pct: 0.5, most_pct: 20, total_pct: 5 });
   });
 
   it("saves settings and keys", async () => {

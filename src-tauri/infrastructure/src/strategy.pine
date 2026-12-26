@@ -1,14 +1,17 @@
 //@version=6
 {ABOUT}//
 // Converted by Claude from a SignalDesk strategy: check it before relying on it. It is decided at each close and filled
-// at the next open, as in SignalDesk. Commission and slippage are 0: set them under Properties. SignalDesk leaves out
+// at the next open, as in SignalDesk. Each position is sized by its stop, and one without a stop isn't opened. Commission and slippage are 0: set them under Properties. SignalDesk leaves out
 // weekend candles of forex and commodities, so results can differ where the chart shows them.
-strategy("{NAME}", overlay = true, initial_capital = 10000, default_qty_type = strategy.percent_of_equity, default_qty_value = 100, pyramiding = 0, calc_on_every_tick = false, process_orders_on_close = false, margin_long = 0, margin_short = 0)
+strategy("{NAME}", overlay = true, initial_capital = 10000, pyramiding = 0, calc_on_every_tick = false, process_orders_on_close = false, margin_long = 0, margin_short = 0)
 
 const int LONG = 1
 const int FLAT = 0
 const int SHORT = -1
 bool can_short = input.bool(true, "Can go short", tooltip = "SignalDesk leaves shorts off for stocks unless you turn them on in its Settings.")
+
+float risk_pct = input.float({RISK}, "Risk per trade, % of equity", minval = 0.01, maxval = 10.0, tooltip = "Lost if the price reaches the stop. More if it jumps past it.")
+float most_pct = input.float({MOST}, "Largest position, % of equity", minval = 0.1, maxval = 100.0)
 
 // TradingView's own EMA starts from the first close. SignalDesk's starts from a simple average.
 sd_ema(float source, simple int length) =>
@@ -35,6 +38,8 @@ if position != FLAT and bar_index == decided + 1
     entry := open
 int bars_held = position == FLAT ? 0 : bar_index - decided
 int target = FLAT
+// Where the position that opens here is wrong. Without it nothing opens.
+float stop = na
 
 // ---- The strategy ----
 
@@ -44,14 +49,29 @@ int target = FLAT
 
 if target == SHORT and not can_short
     target := FLAT
+float distance = target == FLAT or na(stop) ? 0.0 : target * (close - stop) / close
+float part = distance > 0.0 ? math.min(risk_pct / distance, most_pct) / 100.0 : 0.0
+float unit_price = strategy.convert_to_account(close * syminfo.pointvalue)
+float units = part * strategy.equity / unit_price
+var int without_stop = 0
+var int too_small = 0
 if target != position
     decided := bar_index
     entry := na
     entry_close := target == FLAT ? na : close
-    if target == LONG
-        strategy.entry("Long", strategy.long)
-    else if target == SHORT
-        strategy.entry("Short", strategy.short)
+    bool sized = part > 0.0
+    bool fits = sized and units >= syminfo.mincontract
+    if target != FLAT and not sized
+        without_stop += 1
+    if sized and not fits
+        too_small += 1
+    if target == LONG and fits
+        strategy.entry("Long", strategy.long, qty = units)
+    else if target == SHORT and fits
+        strategy.entry("Short", strategy.short, qty = units)
     else
         strategy.close_all()
 position := target
+
+if barstate.islastconfirmedhistory and without_stop + too_small > 0
+    label.new(bar_index, high, "Not traded: " + str.tostring(without_stop) + " without a stop, " + str.tostring(too_small) + " smaller than this market's smallest trade", style = label.style_label_down, color = color.orange, textcolor = color.black)

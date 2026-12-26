@@ -47,6 +47,8 @@ struct View {
     /// Indicators asked for so far, for all candles.
     known: RefCell<Vec<(Operand, Values)>>,
     plots: RefCell<Vec<Line>>,
+    /// The stop named at this candle.
+    stop: Cell<Option<f64>>,
     furthest: Cell<usize>,
 }
 
@@ -107,7 +109,7 @@ fn taken(name: &str) -> String {
 }
 
 /// Names that mean something already, and can't be given to a variable.
-const TAKEN: [&str; 22] = [
+const TAKEN: [&str; 23] = [
     "open",
     "high",
     "low",
@@ -130,6 +132,7 @@ const TAKEN: [&str; 22] = [
     "start",
     "candle",
     "plot",
+    "stop_at",
 ];
 
 /// The same value, free to be changed. The engine marks what comes from `View::variable` as constant, and the mark would go
@@ -278,6 +281,10 @@ fn furnish(engine: &mut Engine, view: &Rc<View>) {
     }
 
     let v = view.clone();
+    engine.register_fn("stop_at", move |price: f64| v.stop.set((price.is_finite() && price > 0.0).then_some(price)));
+    let v = view.clone();
+    engine.register_fn("stop_at", move |price: i64| v.stop.set((price > 0).then_some(price as f64)));
+    let v = view.clone();
     engine.register_fn("plot", move |call: NativeCallContext, name: ImmutableString, value: f64| {
         let mut plots = v.plots.borrow_mut();
         let i = v.at.get();
@@ -377,6 +384,7 @@ impl Scripts for Rhai {
             opened: Cell::new(0),
             known: RefCell::default(),
             plots: RefCell::default(),
+            stop: Cell::new(None),
             furthest: Cell::new(0),
         });
         furnish(&mut engine, &view);
@@ -403,6 +411,7 @@ impl Scripts for Rhai {
         };
         for i in 0..series.len() {
             view.at.set(i);
+            view.stop.set(None);
             if started.elapsed() > LONGEST {
                 return Err(Fault { line: 0, column: 0, message: "the code takes too long".into() });
             }
@@ -425,6 +434,7 @@ impl Scripts for Rhai {
                 view.opened.set(i);
             }
             view.position.set(held);
+            run.stops.push(view.stop.get());
             run.stances.push(match held {
                 1 => Stance::Long,
                 0 => Stance::Flat,
@@ -457,7 +467,7 @@ mod tests {
         code::{built_in, written},
         market::Symbol,
         rules::{Bias, Comparison, Condition, Pullback, Rules, Sides, presets},
-        strategy::Strategy,
+        strategy::{Plan, Strategy},
     };
 
     fn candles(symbol: &str, timeframe: Timeframe, count: usize) -> Series {
@@ -483,6 +493,15 @@ mod tests {
             let run = Rhai.run(&code, &series, timeframe, rules.session, can_short).unwrap_or_else(|e| panic!("{e}\n{code}"));
             let differs = native.iter().zip(&run.stances).position(|(a, b)| a != b);
             assert_eq!(differs, None, "{} on {symbol} {timeframe:?}, shorts {can_short}\n{code}", rules.name);
+            // So is the stop of each position it opens.
+            let stops = Plan::from(rules).stops(&series, timeframe, can_short);
+            for i in (1..series.len()).filter(|&i| native[i] != native[i - 1] && native[i] != Stance::Flat) {
+                let near = match (stops[i], run.stops[i]) {
+                    (Some(a), Some(b)) => (a - b).abs() < 1e-6 * a,
+                    (a, b) => a == b,
+                };
+                assert!(near, "{} at {i}: {:?} and {:?}\n{code}", rules.name, stops[i], run.stops[i]);
+            }
             opened += native.windows(2).filter(|w| w[0] != w[1] && w[1] != Stance::Flat).count();
         }
         opened
@@ -621,6 +640,13 @@ mod tests {
                 this.side
             }";
         assert!(run(code).unwrap().stances.iter().all(|s| *s == Stance::Long));
+    }
+
+    #[test]
+    fn a_stop_belongs_to_the_candle_that_named_it() {
+        let code = "fn candle() { if bar_index == 3 { stop_at(close - 1.0); } if bar_index == 4 { stop_at(90); } if bar_index == 5 { stop_at(sma(50)); } LONG }";
+        let stops = run(code).unwrap().stops;
+        assert!(stops[2].is_none() && stops[3].is_some() && stops[4] == Some(90.0) && stops[5].is_none());
     }
 
     #[test]

@@ -60,6 +60,7 @@ export function fakeApi(now = Date.now()): Api {
     sample_data: true,
     news_guard: { enabled: true, minutes_before: 30, minutes_after: 30, impacts: ["high", "medium"] },
     news_in_review: true,
+    sizing: { risk_pct: 1, most_pct: 20, total_pct: 5 },
     rotation: { on: false, hold: 3, cost_bps: 10, symbols: ["SPY", "QQQ", "IWM", "EFA", "EEM", "TLT", "GLD", "DBC", "VNQ"] },
     strategies: [],
     strategy: { fast: 20, slow: 50, rsi_period: 14, rsi_max_long: 70, rsi_min_short: 30 },
@@ -84,6 +85,7 @@ export function fakeApi(now = Date.now()): Api {
     action: "BUY",
     vetoed: false,
     held_for: null,
+    size: { stop: last.close * 0.92, position_pct: 12.5, risk_pct: 1 },
     review: {
       verdict: "agree",
       confidence: "medium",
@@ -94,16 +96,18 @@ export function fakeApi(now = Date.now()): Api {
   });
   const stats: T.Stats = {
     bars: 110,
-    total_return_pct: 8.4,
-    cagr_pct: 1.7,
+    total_return_pct: 1.6,
+    cagr_pct: 3.7,
     buy_hold_pct: 6.1,
-    max_drawdown_pct: 7.2,
+    max_drawdown_pct: 1.9,
     sharpe: 0.9,
     sortino: 1.2,
     trades: 6,
     win_rate_pct: 50,
     profit_factor: 1.6,
     time_in_market_pct: 58,
+    worst_loss_pct: 1.2,
+    largest_position_pct: 12.5,
   };
   const event = (title: string, currency: string, impact: T.Impact, inHours: number): T.Window => {
     const at = now + inHours * 3_600_000;
@@ -163,13 +167,16 @@ export function fakeApi(now = Date.now()): Api {
       marks: [{ time: candles[120]!.time, action: "BUY", close: candles[120]!.close, rsi: 55, after_pct: 2.1 }],
       signal: signal(symbol),
       backtest: stats,
+      without_stop: 0,
       sample: true,
     }),
     backtest: async (_symbol, _timeframe, _last, rules) => ({
       strategy: rules?.name ?? BUILT_IN,
       rule: described(rules?.name ?? BUILT_IN),
       caveat: null,
+      sizing: structuredClone(settings.sizing),
       stats,
+      without_stop: 0,
       trades: [
         {
           side: "long",
@@ -179,10 +186,12 @@ export function fakeApi(now = Date.now()): Api {
           exit_price: candles[90]!.close,
           bars: 30,
           return_pct: 3.2,
+          size: { stop: candles[60]!.close * 0.92, position_pct: 12.5, risk_pct: 1 },
+          account_pct: 0.4,
           open: false,
         },
       ],
-      curve: candles.slice(50).map((c, i) => ({ time: c.time, strategy_pct: i * 0.08, buy_hold_pct: i * 0.05, drawdown_pct: (i % 9) / 3 })),
+      curve: candles.slice(50).map((c, i) => ({ time: c.time, strategy_pct: (i * 0.08) * 0.18, buy_hold_pct: i * 0.05, drawdown_pct: (i % 9) / 3 })),
     }),
     presets: async () => [structuredClone(breakout), structuredClone(glow)],
     strategyCode: async (rules) => ({ ...noConditions, name: rules?.name ?? BUILT_IN, session: rules?.session ?? "new_york", code: rules?.code ?? sampleCode(rules) }),

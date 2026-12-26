@@ -87,6 +87,7 @@ mod tests {
             action: Action::Buy,
             vetoed: false,
             held_for: None,
+            size: None,
             review: verdict.map(|v| Review {
                 verdict: v,
                 confidence: Confidence::Low,

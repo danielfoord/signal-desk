@@ -13,6 +13,7 @@ use signaldesk_domain::{
     session::Session,
     settings::Settings,
     signal::Signal,
+    sizing::Sizing,
     strategy::{Stance, Strategy},
 };
 use std::{
@@ -134,6 +135,16 @@ impl World {
             state.candles.insert((Symbol::new("AAPL").unwrap(), Timeframe::D1), turning());
         }
         world
+    }
+
+    /// Another stock that the rule buys too, `earlier` candles before the last one.
+    pub fn also_buying(&self, symbol: &str, earlier: usize) {
+        let mut closes = turning().closes();
+        for _ in 0..earlier {
+            closes.push(closes[closes.len() - 1] + 1.0);
+            closes.remove(0);
+        }
+        self.0.lock().unwrap().candles.insert((Symbol::new(symbol).unwrap(), Timeframe::D1), candles(closes.into_iter()));
     }
 
     pub fn sample() -> Self {
@@ -333,7 +344,7 @@ impl Exporter for World {
     fn check_pine(&self, decision: &str) -> Result<(), String> {
         if decision == "bad" { Err("that is bad".into()) } else { Ok(()) }
     }
-    fn pine(&self, rules: &Rules, _: &str) -> Result<PathBuf, PortError> {
+    fn pine(&self, rules: &Rules, _: &str, _: &Sizing) -> Result<PathBuf, PortError> {
         Ok(PathBuf::from(format!("{}.pine", rules.name)))
     }
 }

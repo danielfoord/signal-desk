@@ -16,6 +16,7 @@ use signaldesk_domain::{
     session::Session,
     settings::Settings,
     signal::Signal,
+    sizing::Sizing,
     strategy::Stance,
 };
 use std::path::PathBuf;
@@ -116,7 +117,8 @@ pub struct Snapshot {
     pub rsi: Option<f64>,
     pub atr_14: Option<f64>,
     pub last_candles: Vec<Candle>,
-    pub backtest_recent: Stats,
+    /// Of the whole account. None if a position had no stop to size it by.
+    pub backtest_recent: Option<Stats>,
     /// How the news leans, if it was read.
     pub news: Option<Sentiment>,
     /// Scheduled news under way right now, during which nothing new should be opened.
@@ -203,7 +205,7 @@ pub trait Exporter: Send + Sync {
     /// What is wrong with a converted part, as far as can be told without TradingView.
     fn check_pine(&self, decision: &str) -> Result<(), String>;
     /// A Pine Script strategy for TradingView, around the part that decides. Gives the file it wrote.
-    fn pine(&self, rules: &Rules, decision: &str) -> Result<PathBuf, PortError>;
+    fn pine(&self, rules: &Rules, decision: &str, sizing: &Sizing) -> Result<PathBuf, PortError>;
 }
 
 pub trait Webhook: Send + Sync {

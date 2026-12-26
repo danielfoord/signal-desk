@@ -122,6 +122,20 @@ export interface RotationUpdate {
   problems: Run["problems"];
 }
 
+/** The user's limits on size, in percent of the account. */
+export interface Sizing {
+  risk_pct: number;
+  most_pct: number;
+  total_pct: number;
+}
+
+/** How big one position may be, in percent of the account. */
+export interface Size {
+  stop: number;
+  position_pct: number;
+  risk_pct: number;
+}
+
 export interface Settings {
   model: string;
   timeframe: Timeframe;
@@ -132,6 +146,7 @@ export interface Settings {
   news_guard: { enabled: boolean; minutes_before: number; minutes_after: number; impacts: Impact[] };
   news_in_review: boolean;
   strategy: { fast: number; slow: number; rsi_period: number; rsi_max_long: number; rsi_min_short: number };
+  sizing: Sizing;
   rotation: RotationSettings;
   strategies: Rules[];
   instruments: Instrument[];
@@ -156,6 +171,8 @@ export interface Signal {
   vetoed: boolean;
   held_for: string | null;
   review: Review | null;
+  /** Null without a stop. */
+  size: Size | null;
 }
 
 export interface Candle {
@@ -179,6 +196,8 @@ export interface Stats {
   win_rate_pct: number;
   profit_factor: number | null;
   time_in_market_pct: number;
+  worst_loss_pct: number;
+  largest_position_pct: number;
 }
 
 export interface Trade {
@@ -188,7 +207,11 @@ export interface Trade {
   exit_time: string;
   exit_price: number;
   bars: number;
+  /** Of the position. */
   return_pct: number;
+  size: Size | null;
+  /** What it did to the account. Null without a stop. */
+  account_pct: number | null;
   open: boolean;
 }
 
@@ -197,7 +220,10 @@ export interface Backtest {
   strategy: string;
   rule: string[];
   caveat: string | null;
-  stats: Stats;
+  sizing: Sizing;
+  /** Of the whole account. Null if any position had no stop. */
+  stats: Stats | null;
+  without_stop: number;
   trades: Trade[];
   curve: { time: string; strategy_pct: number; buy_hold_pct: number; drawdown_pct: number }[];
 }
@@ -227,7 +253,9 @@ export interface ChartView {
   atr: number | null;
   marks: Mark[];
   signal: Signal | null;
-  backtest: Stats;
+  /** Null if any position had no stop. */
+  backtest: Stats | null;
+  without_stop: number;
   sample: boolean;
 }
 

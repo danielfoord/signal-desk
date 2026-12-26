@@ -3,7 +3,7 @@
   import Equity from "../components/Equity.svelte";
   import StrategyOptions from "../components/StrategyOptions.svelte";
   import type { Desk } from "../lib/desk.svelte";
-  import { isoDay, minutesOf, percent, price, timeframeName, timeframes, withinTheDay } from "../lib/format";
+  import { isoDay, minutesOf, percent, price, timeframeName, timeframes, unstopped, withinTheDay } from "../lib/format";
   import type * as T from "../lib/types";
 
   let { desk }: { desk: Desk } = $props();
@@ -22,12 +22,14 @@
   const rows = $derived(
     stats
       ? [
-          ["Net return", percent(stats.total_return_pct)],
+          ["Account return", percent(stats.total_return_pct)],
           ["Buy and hold", percent(stats.buy_hold_pct)],
           ["CAGR", percent(stats.cagr_pct)],
           ["Max drawdown", `${Math.abs(stats.max_drawdown_pct).toFixed(1)}%`],
           ["Sharpe", stats.sharpe.toFixed(2)],
           ["Sortino", stats.sortino.toFixed(2)],
+          ["Worst loss", `${stats.worst_loss_pct.toFixed(2)}%`],
+          ["Largest position", `${stats.largest_position_pct.toFixed(1)}%`],
           ["Trades", String(stats.trades)],
           ["Win rate", `${stats.win_rate_pct.toFixed(0)}%`],
           ["Profit factor", stats.profit_factor?.toFixed(2) ?? "–"],
@@ -43,7 +45,7 @@
       const what = `${symbol} ${timeframeName(timeframe)}`;
       const rules = $state.snapshot(desk.strategy(chosen)) as T.Rules | null;
       result = await desk.api.backtest(symbol, timeframe, last || null, rules);
-      ran = `${what} · ${result.stats.bars} bars · run at ${new Date().toLocaleTimeString("en-GB")}`;
+      ran = `${what} · ${result.stats ? `${result.stats.bars} bars · ` : ""}run at ${new Date().toLocaleTimeString("en-GB")}`;
     });
 
   /** After another choice, which has to reach the variables first. */
@@ -94,6 +96,7 @@
     <span class="mono" aria-live="polite">{ran}</span>
   </div>
   {#if result}
+    {#if result.stats}
     <div class="curve">
       <div class="ph">
         <h2>Equity curve</h2>
@@ -101,9 +104,12 @@
       </div>
       <Equity curve={result.curve} />
     </div>
+    {:else}
+      <p class="none" role="status"><strong>No account figures.</strong> {unstopped(result.without_stop)}. Give every position a stop to see what the strategy does to your account.</p>
+    {/if}
     <section aria-label="Trades">
       <table>
-        <thead><tr><th>#</th><th class="l">Side</th><th>Entry</th><th>Price</th><th>Exit</th><th>Price</th><th>Bars</th><th>Return</th></tr></thead>
+        <thead><tr><th>#</th><th class="l">Side</th><th>Entry</th><th>Price</th><th>Exit</th><th>Price</th><th>Bars</th><th>Size</th><th>Position</th><th>Account</th></tr></thead>
         <tbody>
           {#each [...result.trades].reverse() as t, i (t.entry_time)}
             <tr>
@@ -114,7 +120,9 @@
               <td class="mono">{t.open ? "open" : isoDay(t.exit_time)}</td>
               <td class="num">{price(t.exit_price)}</td>
               <td class="num">{t.bars}</td>
+              <td class="num">{t.size ? `${t.size.position_pct.toFixed(1)}%` : "no stop"}</td>
               <td class="num {t.return_pct < 0 ? 'down' : 'up'}">{percent(t.return_pct, 2)}</td>
+              <td class="num {(t.account_pct ?? 0) < 0 ? 'down' : 'up'}">{t.account_pct === null ? "–" : percent(t.account_pct, 2)}</td>
             </tr>
           {/each}
         </tbody>
@@ -131,13 +139,18 @@
       {#if result.caveat}<p>{result.caveat}.</p>{/if}
     </div>
   {/if}
+  {#if result}
+    <div class="ph"><h2>Position size</h2></div>
+    <p class="muted verdict">Each trade risks {result.sizing.risk_pct}% of the account at its stop, with at most {result.sizing.most_pct}% of it in one position. Settings has both.</p>
+  {/if}
   <div class="ph"><h2>Performance</h2></div>
   {#if stats}
     <div class="stats">
       {#each rows as [name, value] (name)}<div class="kv"><span class="muted">{name}</span><span class="mono">{value}</span></div>{/each}
     </div>
     <p class="muted verdict">
-      Without Claude or news blackouts, costs included. The strategy {stats.total_return_pct < stats.buy_hold_pct ? "trails" : "beats"} buy and hold over this period.
+      Of the whole account, costs included, without Claude or news blackouts. Buy and hold puts all of the account in, so compare the drawdown too.
+      {#if result && stats.worst_loss_pct > result.sizing.risk_pct}The worst loss went past the risk of {result.sizing.risk_pct}%, by costs or a price beyond the stop.{/if}
       {#if stats.trades < 30}{stats.trades} trades is a small sample.{/if}
     </p>
   {/if}
@@ -149,6 +162,7 @@
   label select { display: block; margin-top: 4px; min-width: 110px; font-size: 12px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--ink); }
   label .strategy { width: 260px; }
   .curve { height: 55%; flex: none; display: flex; flex-direction: column; }
+  .none { margin: 0; padding: 12px; }
   .key { color: var(--brand); }
   section { flex: 1; min-height: 0; overflow: auto; background: var(--surface); border-top: 1px solid var(--line); }
   aside { width: 340px; flex: none; background: var(--surface); border-left: 1px solid var(--line); }

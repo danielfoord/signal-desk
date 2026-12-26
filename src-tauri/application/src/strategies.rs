@@ -100,7 +100,7 @@ impl Desk {
             made = self.claude.to_pine(&credential, &settings.model, &rules, Some((&made.code, &why)))?;
             self.exporter.check_pine(&made.code).map_err(|why| PortError(format!("Claude's conversion can't be used: {why}")))?;
         }
-        Ok(Exported { path: self.exporter.pine(&rules, &made.code)?, notes: made.notes })
+        Ok(Exported { path: self.exporter.pine(&rules, &made.code, &settings.sizing)?, notes: made.notes })
     }
 }
 
