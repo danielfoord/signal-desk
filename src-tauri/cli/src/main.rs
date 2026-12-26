@@ -1,7 +1,7 @@
 //! The same use cases as the window, from a terminal. Alerts only.
 
 use clap::{Parser, Subcommand};
-use signaldesk_application::{AppError, Desk, Tested, describe, describe_rotation, ports::SignInStep};
+use signaldesk_application::{AppError, Desk, Group, Tested, describe, describe_rotation, ports::SignInStep};
 use signaldesk_domain::{market::Symbol, rotation::Entry};
 use std::{path::PathBuf, process::ExitCode};
 
@@ -28,7 +28,11 @@ enum Command {
     /// What recent news says about an instrument (needs a sign-in).
     News { symbol: String },
     /// Backtest every instrument with the strategy it follows.
-    Backtest,
+    Backtest {
+        /// In one account that they share, not each in its own.
+        #[arg(long)]
+        together: bool,
+    },
     /// What the monthly rotation holds, and what it did. Downloads what is missing (needs TWELVEDATA_API_KEY).
     Rotation {
         /// Use the candles that are there.
@@ -91,7 +95,33 @@ fn run(desk: &Desk, command: Command) -> Result<ExitCode, AppError> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Backtest => {
+        Command::Backtest { together: true } => {
+            let view = desk.backtest_together(Group::Watchlist(desk.settings()?.timeframe), None, Tested::Followed)?;
+            println!("{:<9} {:>7} {:>8} {:>9}  strategy", "symbol", "trades", "no room", "account%");
+            for m in &view.members {
+                println!(
+                    "{:<9} {:>7} {:>8} {:>9.1}  {}",
+                    m.part.symbol.to_string(),
+                    m.part.trades,
+                    m.part.no_room,
+                    m.part.account_pct,
+                    m.strategy
+                );
+            }
+            for l in &view.left_out {
+                println!("{:<9} left out: {}", l.symbol, l.why);
+            }
+            let Some(s) = view.report.stats else {
+                println!("\nNo figures: no instrument could take part");
+                return Ok(ExitCode::SUCCESS);
+            };
+            println!(
+                "\nOne account: {:.1}% in total, {:.1}% a year, worst drop {:.1}%, {:.0}% in use on average. Holding all: {:.1}%",
+                s.total_return_pct, s.cagr_pct, s.max_drawdown_pct, view.in_use_pct, s.buy_hold_pct
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Backtest { together: false } => {
             let settings = desk.settings()?;
             println!(
                 "{:<9} {:>6} {:>9} {:>9} {:>8} {:>7} {:>7} {:>6}",

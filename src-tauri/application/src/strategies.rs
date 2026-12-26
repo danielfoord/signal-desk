@@ -153,9 +153,13 @@ mod tests {
         assert_eq!(desk.chart(&second, Timeframe::D1).unwrap().strategy, before.strategy);
         let own = desk.backtest(&first, Timeframe::D1, None, Tested::Followed).unwrap();
         assert_eq!(own.report.stats, after.backtest);
-        assert_ne!(own, desk.backtest(&second, Timeframe::D1, None, Tested::Followed).unwrap());
+        assert_ne!(own.report.stats, desk.backtest(&second, Timeframe::D1, None, Tested::Followed).unwrap().report.stats);
         // A draft can be tried on an instrument that follows something else.
-        assert_eq!(own, desk.backtest(&second, Timeframe::D1, None, Tested::Own(&buy_and_stop())).unwrap());
+        let tried = desk.backtest(&second, Timeframe::D1, None, Tested::Own(&buy_and_stop())).unwrap();
+        assert_eq!(
+            (own.strategy, own.rule, own.report.stats, own.report.curve),
+            (tried.strategy, tried.rule, tried.report.stats, tried.report.curve)
+        );
         // And the built-in rule on one that no longer follows it.
         assert_eq!(desk.backtest(&first, Timeframe::D1, None, Tested::BuiltIn).unwrap().strategy, before.strategy);
     }

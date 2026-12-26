@@ -167,12 +167,24 @@ impl Plan<'_> {
         }
     }
 
-    /// The stop of a position that opens at each close. None where nothing says when it is wrong.
+    /// The stop of a position that opens at each close. None where nothing says when it is wrong. One that is taken over later
+    /// has the stop that the code named when it opened.
     pub fn stops(&self, series: &Series, timeframe: Timeframe, can_short: bool) -> Vec<Option<f64>> {
         match self {
             Self::BuiltIn(_) => vec![None; series.len()],
             Self::Own(rules) => rules.decide(series, timeframe, can_short).1,
-            Self::Ran(_, run) => (0..series.len()).map(|i| run.stops.get(i).copied().flatten()).collect(),
+            Self::Ran(_, run) => {
+                let (mut held, mut stop) = (Stance::Flat, None);
+                let at = |i: usize| (run.stances.get(i).copied().unwrap_or(Stance::Flat), run.stops.get(i).copied().flatten());
+                (0..series.len())
+                    .map(at)
+                    .map(|(stance, named)| {
+                        let kept = stop.filter(|_| stance == held && stance != Stance::Flat);
+                        (held, stop) = (stance, named.or(kept));
+                        stop
+                    })
+                    .collect()
+            }
         }
     }
 

@@ -1,17 +1,20 @@
 //! What the rule would have done with the user's limits on size. A stance decided at one close is filled at the next open.
 //! The figures are those of the whole account, and there are none if a position had no stop to size it by.
+//! One instrument alone and several that share the account go through the same [`simulate`].
 
 use crate::{
-    market::{Instrument, Series, Timeframe},
-    sizing::{Size, Sizing},
+    market::{Candle, Instrument, Series, Symbol, Timeframe},
+    sizing::{Room, Size, Sizing},
     strategy::{Plan, Stance},
 };
 use chrono::NaiveDateTime;
 use serde::Serialize;
+use std::collections::BTreeSet;
 
 /// One position, from fill to exit.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Trade {
+    pub symbol: Symbol,
     pub side: Stance,
     pub entry_time: NaiveDateTime,
     pub entry_price: f64,
@@ -67,6 +70,38 @@ pub struct Report {
     pub curve: Vec<Point>,
 }
 
+/// An instrument that shares the account, with the strategy it follows here.
+#[derive(Clone, Copy)]
+pub struct Member<'a> {
+    pub instrument: &'a Instrument,
+    pub series: &'a Series,
+    pub plan: Plan<'a>,
+}
+
+/// What became of one member.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Part {
+    pub symbol: Symbol,
+    /// The first candle it could trade on. None if it has none in the period.
+    pub from: Option<NaiveDateTime>,
+    pub trades: usize,
+    /// Signals that found the account full. They aren't offered again.
+    pub no_room: usize,
+    /// Positions without a stop. They have no size, so a member with any stays out of the account.
+    pub without_stop: usize,
+    /// What its trades did to the account, added up.
+    pub account_pct: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Shared {
+    #[serde(flatten)]
+    pub report: Report,
+    pub parts: Vec<Part>,
+    /// How much of the account was in positions, on average.
+    pub in_use_pct: f64,
+}
+
 struct Position {
     side: Stance,
     entry_time: NaiveDateTime,
@@ -79,133 +114,300 @@ struct Position {
 }
 
 impl Position {
+    /// What was put in, where the account began as 1.
+    fn stake(&self) -> f64 {
+        self.entry_equity * self.size.map_or(0.0, |s| s.position_pct / 100.0)
+    }
+
     /// The gain at this price, as a part of the position when it was opened.
     fn gain(&self, price: f64) -> f64 {
         self.side.sign() * (price / self.entry_price - 1.0) - self.paid
     }
 
-    /// What the account is worth at this price. The number of units stays as it was bought.
-    fn equity(&self, price: f64) -> f64 {
-        (self.entry_equity * (1.0 + self.size.map_or(0.0, |s| s.position_pct / 100.0) * self.gain(price))).max(0.0)
+    /// What its units are worth at this price, long or short. Their number stays as it was bought.
+    fn worth(&self, price: f64) -> f64 {
+        self.stake() * price / self.entry_price
+    }
+}
+
+/// A member while the candles go by.
+struct Runner<'a> {
+    instrument: &'a Instrument,
+    candles: &'a [Candle],
+    /// The stance and the size at each close.
+    wanted: Vec<(Stance, Option<Size>)>,
+    from: usize,
+    /// The next candle.
+    at: usize,
+    /// The last price seen. Before its first candle, the close that buy and hold would have started from.
+    price: f64,
+    /// The stance that was last acted on. A signal comes once, whether or not there was room for it.
+    said: Stance,
+    position: Option<Position>,
+    no_room: usize,
+}
+
+impl<'a> Runner<'a> {
+    fn new(instrument: &'a Instrument, candles: &'a [Candle], wanted: Vec<(Stance, Option<Size>)>, from: usize) -> Self {
+        Self { instrument, candles, wanted, from, at: from, price: 0.0, said: Stance::Flat, position: None, no_room: 0 }.starting(from)
     }
 
-    fn trade(self, time: NaiveDateTime, price: f64, index: usize, open: bool) -> Trade {
-        let return_pct = self.gain(price) * 100.0;
-        Trade {
-            side: self.side,
-            entry_time: self.entry_time,
-            entry_price: self.entry_price,
+    fn starting(self, from: usize) -> Self {
+        let from = from.max(1);
+        Self { from, at: from, price: self.candles.get(from - 1).map_or(0.0, |c| c.close), ..self }
+    }
+
+    fn of(member: Member<'a>, timeframe: Timeframe, sizing: &Sizing) -> Self {
+        let Member { instrument, series, plan } = member;
+        let stances = plan.stances(series, timeframe, instrument.can_short());
+        let stops = plan.stops(series, timeframe, instrument.can_short());
+        let sized = series.candles().iter().zip(stances).zip(stops);
+        // Sized at the close that decides, as a signal is.
+        let wanted = sized.map(|((candle, stance), stop)| (stance, sizing.size(stance, candle.close, stop))).collect();
+        Self::new(instrument, series.candles(), wanted, plan.warm_up())
+    }
+
+    fn times(&self) -> impl Iterator<Item = NaiveDateTime> {
+        self.candles.get(self.from..).unwrap_or_default().iter().map(|c| c.time)
+    }
+
+    /// How many positions it would open without a stop.
+    fn without_stop(&self) -> usize {
+        let decided = self.wanted.get(self.from - 1..self.candles.len().saturating_sub(1)).unwrap_or_default();
+        let before = std::iter::once(Stance::Flat).chain(decided.iter().map(|(stance, _)| *stance));
+        let opens =
+            |(before, (stance, size)): &(Stance, &(Stance, Option<Size>))| before != stance && *stance != Stance::Flat && size.is_none();
+        before.zip(decided).filter(opens).count()
+    }
+
+    /// The candle that opens now, if it has one.
+    fn opening(&self, now: NaiveDateTime) -> Option<&'a Candle> {
+        self.candles.get(self.at).filter(|c| c.time == now)
+    }
+
+    fn close(&mut self, time: NaiveDateTime, price: f64, open: bool) -> Option<(Trade, f64)> {
+        let p = self.position.take()?;
+        let return_pct = p.gain(price) * 100.0;
+        let trade = Trade {
+            symbol: self.instrument.symbol.clone(),
+            side: p.side,
+            entry_time: p.entry_time,
+            entry_price: p.entry_price,
             exit_time: time,
             exit_price: price,
-            bars: index - self.entry_index,
+            bars: self.at - p.entry_index,
             return_pct,
-            size: self.size,
-            account_pct: self.size.map(|s| s.position_pct / 100.0 * return_pct),
+            size: p.size,
+            account_pct: p.size.map(|s| s.position_pct / 100.0 * return_pct),
             open,
-        }
+        };
+        Some((trade, p.stake() * p.gain(price)))
     }
 }
 
 /// Runs the rule over the candles from `from` on, starting with no position.
 pub fn run(series: &Series, plan: Plan, instrument: &Instrument, timeframe: Timeframe, from: usize, sizing: &Sizing) -> Report {
-    let stances = plan.stances(series, timeframe, instrument.can_short());
-    let stops = plan.stops(series, timeframe, instrument.can_short());
-    let sized = series.candles().iter().zip(stances).zip(stops);
-    // Sized at the close that decides, as a signal is.
-    let wanted: Vec<_> = sized.map(|((candle, stance), stop)| (stance, sizing.size(stance, candle.close, stop))).collect();
-    simulate(series, &wanted, instrument, timeframe, from)
+    let runner = Runner::of(Member { instrument, series, plan }, timeframe, sizing).starting(from);
+    let per_year = 252.0 * timeframe.bars_per_day(instrument.class);
+    simulate(&mut [runner], timeframe, sizing).report(|_| per_year)
 }
 
-fn simulate(series: &Series, wanted: &[(Stance, Option<Size>)], instrument: &Instrument, timeframe: Timeframe, from: usize) -> Report {
-    let candles = series.candles();
-    let from = from.max(1);
-    if candles.len() <= from || wanted.len() != candles.len() {
-        return Report::default();
+/// Runs several instruments in one account, as the app gives its signals: a new position gets what the open ones leave, in the
+/// order of the list, and one that finds no room isn't offered again. `last` limits it to that many of the latest candles.
+pub fn together(members: &[Member], timeframe: Timeframe, last: Option<usize>, sizing: &Sizing) -> Shared {
+    let mut all: Vec<Runner> = members.iter().map(|m| Runner::of(*m, timeframe, sizing)).collect();
+    if let Some(last) = last {
+        let times: BTreeSet<_> = all.iter().flat_map(Runner::times).collect();
+        if let Some(start) = times.iter().rev().nth(last.max(1) - 1) {
+            let since = |r: &Runner| r.from.max(r.candles.partition_point(|c| c.time < *start));
+            all = all.into_iter().map(|r| (since(&r), r)).map(|(from, r)| r.starting(from)).collect();
+        }
     }
-    let per_day = timeframe.bars_per_day(instrument.class);
-    let cost = instrument.costs.cost_bps / 10_000.0;
-    let financing = instrument.costs.financing_bps / 10_000.0 / per_day;
-    let base = candles[from - 1].close;
+    let mut parts: Vec<Part> = all
+        .iter()
+        .map(|r| Part {
+            symbol: r.instrument.symbol.clone(),
+            from: r.times().next(),
+            trades: 0,
+            no_room: 0,
+            without_stop: r.without_stop(),
+            account_pct: 0.0,
+        })
+        .collect();
+    let mut sized: Vec<Runner> = all.into_iter().zip(&parts).filter(|(_, part)| part.without_stop == 0).map(|(r, _)| r).collect();
+    let outcome = simulate(&mut sized, timeframe, sizing);
+    for r in &sized {
+        let part = parts.iter_mut().find(|p| p.symbol == r.instrument.symbol).expect("every runner has its part");
+        let of_it = outcome.trades.iter().filter(|t| t.symbol == part.symbol);
+        (part.trades, part.account_pct) = of_it.fold((0, 0.0), |(n, sum), t| (n + 1, sum + t.account_pct.unwrap_or(0.0)));
+        part.no_room = r.no_room;
+    }
+    let in_use_pct = outcome.in_use_pct;
+    // Instruments trade at different hours, so the calendar says how long it was.
+    let days = outcome
+        .curve
+        .first()
+        .zip(outcome.curve.last())
+        .map_or(0.0, |(a, b)| (b.time + timeframe.duration() - a.time).as_seconds_f64() / 86_400.0);
+    Shared { report: outcome.report(|bars| if days > 0.0 { bars * 365.25 / days } else { 0.0 }), parts, in_use_pct }
+}
 
-    let (mut equity, mut peak, mut max_drawdown) = (1.0_f64, 1.0_f64, 0.0_f64);
-    let mut position: Option<Position> = None;
-    let mut trades = Vec::new();
-    let mut returns = Vec::with_capacity(candles.len() - from);
-    let mut curve = Vec::with_capacity(candles.len() - from);
-    let mut held_bars = 0usize;
+/// What came of a simulation, before it is put into figures.
+#[derive(Default)]
+struct Outcome {
+    returns: Vec<f64>,
+    trades: Vec<Trade>,
+    curve: Vec<Point>,
+    equity: f64,
+    hold_pct: f64,
+    max_drawdown: f64,
+    /// Steps with a position open.
+    held: usize,
+    in_use_pct: f64,
+}
 
-    for i in from..candles.len() {
-        let bar = &candles[i];
+fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing) -> Outcome {
+    let times: BTreeSet<NaiveDateTime> = runners.iter().flat_map(|r| r.times()).collect();
+    let bases: Vec<f64> = runners.iter().map(|r| r.price).collect();
+    // `settled` is the account without the gains of what is still open.
+    let (mut settled, mut equity, mut peak) = (1.0_f64, 1.0_f64, 1.0_f64);
+    let mut outcome = Outcome::default();
+
+    for now in times {
         let before = equity;
-        let (target, size) = wanted[i - 1];
-        if target != position.as_ref().map_or(Stance::Flat, |p| p.side) {
-            if let Some(mut p) = position.take() {
-                p.paid += cost * bar.open / p.entry_price;
-                equity = p.equity(bar.open);
-                trades.push(p.trade(bar.time, bar.open, i, false));
+        for r in runners.iter_mut() {
+            let Some(bar) = r.opening(now) else { continue };
+            r.price = bar.open;
+            if r.wanted[r.at - 1].0 == r.said {
+                continue;
             }
-            if target != Stance::Flat {
-                position = Some(Position {
-                    side: target,
-                    entry_time: bar.time,
-                    entry_price: bar.open,
-                    entry_index: i,
-                    entry_equity: equity,
-                    size,
-                    paid: cost,
-                });
+            if let Some(p) = &mut r.position {
+                p.paid += r.instrument.costs.cost_bps / 10_000.0 * bar.open / p.entry_price;
+            }
+            if let Some((trade, gain)) = r.close(bar.time, bar.open, false) {
+                settled += gain;
+                outcome.trades.push(trade);
             }
         }
-        if let Some(p) = &mut position {
-            p.paid += financing * bar.close / p.entry_price;
-            equity = p.equity(bar.close);
-            held_bars += 1;
+        let worth = settled + gains(runners);
+        let mut room = room(runners, worth, sizing);
+        for r in runners.iter_mut() {
+            let Some(bar) = r.opening(now) else { continue };
+            let (target, size) = r.wanted[r.at - 1];
+            if std::mem::replace(&mut r.said, target) == target || target == Stance::Flat {
+                continue;
+            }
+            let size = size.map(|s| s.within(room));
+            if size.is_some_and(|s| s.position_pct == 0.0) {
+                r.no_room += 1;
+                continue;
+            }
+            if let Some(size) = size {
+                room.take(size);
+            }
+            r.position = Some(Position {
+                side: target,
+                entry_time: bar.time,
+                entry_price: bar.open,
+                entry_index: r.at,
+                entry_equity: worth.max(0.0),
+                size,
+                paid: r.instrument.costs.cost_bps / 10_000.0,
+            });
         }
-        returns.push(if before > 0.0 { equity / before - 1.0 } else { 0.0 });
+        for r in runners.iter_mut() {
+            let Some(bar) = r.opening(now) else { continue };
+            r.price = bar.close;
+            r.at += 1;
+            if let Some(p) = &mut r.position {
+                let per_day = timeframe.bars_per_day(r.instrument.class);
+                p.paid += r.instrument.costs.financing_bps / 10_000.0 / per_day * bar.close / p.entry_price;
+            }
+        }
+        equity = (settled + gains(runners)).max(0.0);
+        outcome.held += usize::from(runners.iter().any(|r| r.position.is_some()));
+        outcome.in_use_pct += 100.0 - self::room(runners, equity, sizing).position_pct;
+        outcome.returns.push(if before > 0.0 { equity / before - 1.0 } else { 0.0 });
         peak = peak.max(equity);
         let drawdown = 1.0 - equity / peak;
-        max_drawdown = max_drawdown.max(drawdown);
-        curve.push(Point {
-            time: bar.time,
+        outcome.max_drawdown = outcome.max_drawdown.max(drawdown);
+        // Equal parts, each in cash until its instrument has candles.
+        let hold = runners.iter().zip(&bases).map(|(r, base)| r.price / base).sum::<f64>() / bases.len() as f64;
+        outcome.hold_pct = (hold - 1.0) * 100.0;
+        outcome.curve.push(Point {
+            time: now,
             strategy_pct: (equity - 1.0) * 100.0,
-            buy_hold_pct: (bar.close / base - 1.0) * 100.0,
+            buy_hold_pct: outcome.hold_pct,
             drawdown_pct: drawdown * 100.0,
         });
     }
-    let end = candles.len() - 1;
-    if let Some(p) = position.take() {
-        trades.push(p.trade(candles[end].time, candles[end].close, end + 1, true));
+    outcome.in_use_pct /= outcome.returns.len().max(1) as f64;
+    outcome.equity = equity;
+    for r in runners {
+        if let Some(end) = r.candles.last() {
+            outcome.trades.extend(r.close(end.time, end.close, true).map(|(trade, _)| trade));
+        }
     }
-    let without_stop = trades.iter().filter(|t| t.size.is_none()).count();
-    if without_stop > 0 {
-        return Report { stats: None, without_stop, trades, curve: Vec::new() };
-    }
+    outcome.trades.sort_by_key(|t| t.entry_time);
+    outcome
+}
 
-    let n = returns.len() as f64;
-    let mean = returns.iter().sum::<f64>() / n;
-    let deviation = (returns.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / n).sqrt();
-    let downside = (returns.iter().map(|r| r.min(0.0).powi(2)).sum::<f64>() / n).sqrt();
-    let annual = |risk: f64| if risk > 0.0 { mean / risk * (252.0 * per_day).sqrt() } else { 0.0 };
-    let done: Vec<f64> = trades.iter().filter_map(|t| t.account_pct).collect();
-    let wins = done.iter().filter(|pct| **pct > 0.0).count();
-    let gains: f64 = done.iter().map(|pct| pct.max(0.0)).sum();
-    let losses: f64 = done.iter().map(|pct| (-pct).max(0.0)).sum();
-    let stats = Stats {
-        bars: returns.len(),
-        total_return_pct: (equity - 1.0) * 100.0,
-        cagr_pct: yearly_pct(equity, n / (252.0 * per_day)),
-        buy_hold_pct: (candles[end].close / base - 1.0) * 100.0,
-        max_drawdown_pct: max_drawdown * 100.0,
-        sharpe: annual(deviation),
-        sortino: annual(downside),
-        trades: trades.len(),
-        win_rate_pct: if trades.is_empty() { 0.0 } else { wins as f64 / trades.len() as f64 * 100.0 },
-        profit_factor: (losses > 0.0).then_some(gains / losses),
-        time_in_market_pct: held_bars as f64 / n * 100.0,
-        worst_loss_pct: done.iter().fold(0.0, |worst, pct| worst.max(-pct)),
-        largest_position_pct: trades.iter().filter_map(|t| t.size).fold(0.0, |most, s| most.max(s.position_pct)),
-    };
-    Report { stats: Some(stats), without_stop, trades, curve }
+fn gains(runners: &[Runner]) -> f64 {
+    runners.iter().filter_map(|r| r.position.as_ref().map(|p| p.stake() * p.gain(r.price))).sum()
+}
+
+/// What the open positions leave: of the risk they opened with, and of the account as it is now.
+fn room(runners: &[Runner], worth: f64, sizing: &Sizing) -> Room {
+    let mut room = sizing.room();
+    if worth <= 0.0 {
+        return Room { risk_pct: 0.0, position_pct: 0.0 };
+    }
+    for r in runners {
+        if let Some((p, size)) = r.position.as_ref().and_then(|p| p.size.map(|s| (p, s))) {
+            room.take(Size { position_pct: p.worth(r.price) / worth * 100.0, ..size });
+        }
+    }
+    room
+}
+
+impl Outcome {
+    /// `per_year` turns the number of steps into how many of them make a year.
+    fn report(self, per_year: impl Fn(f64) -> f64) -> Report {
+        let Self { returns, trades, curve, equity, hold_pct, max_drawdown, held, .. } = self;
+        if returns.is_empty() {
+            return Report::default();
+        }
+        let without_stop = trades.iter().filter(|t| t.size.is_none()).count();
+        if without_stop > 0 {
+            return Report { stats: None, without_stop, trades, curve: Vec::new() };
+        }
+        let n = returns.len() as f64;
+        let per_year = per_year(n);
+        let mean = returns.iter().sum::<f64>() / n;
+        let deviation = (returns.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / n).sqrt();
+        let downside = (returns.iter().map(|r| r.min(0.0).powi(2)).sum::<f64>() / n).sqrt();
+        let annual = |risk: f64| if risk > 0.0 { mean / risk * per_year.sqrt() } else { 0.0 };
+        let done: Vec<f64> = trades.iter().filter_map(|t| t.account_pct).collect();
+        let wins = done.iter().filter(|pct| **pct > 0.0).count();
+        let gains: f64 = done.iter().map(|pct| pct.max(0.0)).sum();
+        let losses: f64 = done.iter().map(|pct| (-pct).max(0.0)).sum();
+        let stats = Stats {
+            bars: returns.len(),
+            total_return_pct: (equity - 1.0) * 100.0,
+            cagr_pct: yearly_pct(equity, n / per_year),
+            buy_hold_pct: hold_pct,
+            max_drawdown_pct: max_drawdown * 100.0,
+            sharpe: annual(deviation),
+            sortino: annual(downside),
+            trades: trades.len(),
+            win_rate_pct: if trades.is_empty() { 0.0 } else { wins as f64 / trades.len() as f64 * 100.0 },
+            profit_factor: (losses > 0.0).then_some(gains / losses),
+            time_in_market_pct: held as f64 / n * 100.0,
+            worst_loss_pct: done.iter().fold(0.0, |worst, pct| worst.max(-pct)),
+            largest_position_pct: trades.iter().filter_map(|t| t.size).fold(0.0, |most, s| most.max(s.position_pct)),
+        };
+        Report { stats: Some(stats), without_stop, trades, curve }
+    }
 }
 
 pub(crate) fn yearly_pct(equity: f64, years: f64) -> f64 {
@@ -244,6 +446,11 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
+    }
+
+    fn simulate(series: &Series, wanted: &[(Stance, Option<Size>)], instrument: &Instrument, timeframe: Timeframe, from: usize) -> Report {
+        let runner = Runner::new(instrument, series.candles(), wanted.to_vec(), from);
+        super::simulate(&mut [runner], timeframe, &Sizing::default()).report(|_| 252.0)
     }
 
     /// Each stance with this much of the account in it.
@@ -354,5 +561,128 @@ mod tests {
             run(&s, Plan::from(&Strategy::default()), &instrument(0.0, 0.0), Timeframe::D1, 0, &Sizing::default()),
             Report::default()
         );
+    }
+
+    /// Long from a close above 100 to one below it, with a stop so many percent away.
+    fn above_100(stop_pct: f64) -> crate::rules::Rules {
+        use crate::rules::{Comparison, Condition, Operand, Rules};
+        let when = |is| vec![Condition { left: Operand::Close, is, right: Operand::Number { value: 100.0 } }];
+        Rules { name: "R".into(), open_long: when(Comparison::Above), close_long: when(Comparison::Below), stop_pct, ..Rules::default() }
+    }
+
+    fn named(name: &str) -> Instrument {
+        Instrument { symbol: Symbol::new(name).unwrap(), ..instrument(0.0, 0.0) }
+    }
+
+    /// Each instrument with the closes it has, every candle opening where the one before closed.
+    fn share(all: &[(&str, &[f64], f64)], last: Option<usize>) -> Shared {
+        let made: Vec<_> = all
+            .iter()
+            .map(|(name, closes, stop_pct)| {
+                let opens = closes[..1].iter().chain(closes.iter());
+                (named(name), bars(&opens.copied().zip(closes.iter().copied()).collect::<Vec<_>>()), above_100(*stop_pct))
+            })
+            .collect();
+        let members: Vec<_> =
+            made.iter().map(|(instrument, series, rules)| Member { instrument, series, plan: Plan::from(rules) }).collect();
+        together(&members, Timeframe::D1, last, &Sizing::default())
+    }
+
+    #[test]
+    fn a_position_taken_over_later_has_the_stop_it_opened_with() {
+        use crate::{code::Run, rules::Rules};
+        let s = bars(&[(100.0, 100.0), (100.0, 100.0), (100.0, 120.0), (120.0, 120.0), (120.0, 120.0)]);
+        // Code names the stop on the candle that opens the position, and on no other.
+        let stops = vec![None, Some(90.0), None, None, None];
+        let ran = Run { stances: vec![Stance::Flat, Stance::Long, Stance::Long, Stance::Long, Stance::Flat], stops, ..Run::default() };
+        let rules = Rules { code: Some("x".into()), ..Rules::default() };
+        let tested = |from| run(&s, Plan::Ran(&rules, &ran), &instrument(0.0, 0.0), Timeframe::D1, from, &Sizing::default());
+        assert!(close(tested(2).trades[0].size.unwrap().position_pct, 10.0));
+        // By now the stop is a quarter of the price away, so 4% of the account risks 1%.
+        let later = tested(4);
+        assert!(close(later.trades[0].size.unwrap().position_pct, 4.0) && later.stats.is_some(), "{later:?}");
+        // The next position doesn't get the stop of the one before.
+        let ran = Run { stances: vec![Stance::Long, Stance::Flat, Stance::Long, Stance::Long, Stance::Long], ..ran };
+        assert_eq!(run(&s, Plan::Ran(&rules, &ran), &instrument(0.0, 0.0), Timeframe::D1, 3, &Sizing::default()).without_stop, 1);
+    }
+
+    #[test]
+    fn one_instrument_in_the_account_is_the_same_as_alone() {
+        let closes: Vec<f64> = (0..300).map(|i| 100.0 + 9.0 * (f64::from(i) / 7.0).sin() + 4.0 * (f64::from(i) / 3.0).cos()).collect();
+        let series = bars(&closes.iter().zip(closes.iter().skip(1)).map(|(a, b)| (a * 1.001, *b)).collect::<Vec<_>>());
+        let (instrument, rules) = (instrument(10.0, 1.0), above_100(4.0));
+        let plan = Plan::from(&rules);
+        let alone = run(&series, plan, &instrument, Timeframe::D1, plan.warm_up(), &Sizing::default());
+        let shared = together(&[Member { instrument: &instrument, series: &series, plan }], Timeframe::D1, None, &Sizing::default());
+        assert!(alone.trades.len() > 5 && alone.trades == shared.report.trades && alone.curve == shared.report.curve);
+        assert_eq!((shared.parts[0].trades, shared.parts[0].no_room), (alone.trades.len(), 0));
+    }
+
+    #[test]
+    fn positions_get_what_the_others_leave_and_the_list_decides_who_is_first() {
+        // A stop 4% away wants 25% of the account, so the largest position, 20%, risks 0.8%.
+        let up: &[f64] = &[99.0, 99.0, 110.0, 110.0, 110.0];
+        let all: Vec<_> = ["A", "B", "C", "D", "E", "F", "G"].map(|name| (name, up, 4.0)).to_vec();
+        let shared = share(&all, None);
+        let opened: Vec<_> = shared.report.trades.iter().map(|t| t.symbol.as_str()).collect();
+        assert_eq!(opened, ["A", "B", "C", "D", "E"]);
+        assert!(shared.report.trades.iter().all(|t| close(t.size.unwrap().position_pct, 20.0)));
+        assert_eq!(shared.parts.iter().map(|p| p.no_room).collect::<Vec<_>>(), [0, 0, 0, 0, 0, 1, 1]);
+        // At 8% each risks the whole 1%, and five of them the whole 5%, with 12.5% of the account in each.
+        let wide: Vec<_> = all.iter().map(|(name, closes, _)| (*name, *closes, 8.0)).collect();
+        let shared = share(&wide, None);
+        assert_eq!(shared.report.trades.len(), 5);
+        assert!(shared.report.trades.iter().all(|t| close(t.size.unwrap().position_pct, 12.5)));
+    }
+
+    #[test]
+    fn a_signal_without_room_isnt_offered_again() {
+        // Five fill the account and leave on the fifth candle. F's signal came while it was full, and it signals again later.
+        let full: &[f64] = &[99.0, 99.0, 110.0, 110.0, 99.0, 99.0, 99.0, 99.0, 99.0, 99.0, 99.0];
+        let late: &[f64] = &[99.0, 99.0, 99.0, 110.0, 110.0, 110.0, 110.0, 99.0, 99.0, 110.0, 110.0];
+        let mut all: Vec<_> = ["A", "B", "C", "D", "E"].map(|name| (name, full, 4.0)).to_vec();
+        all.push(("F", late, 4.0));
+        let shared = share(&all, None);
+        assert_eq!((shared.parts[5].no_room, shared.parts[5].trades), (1, 1));
+        assert_eq!(shared.report.trades.last().unwrap().entry_time, day(10));
+    }
+
+    #[test]
+    fn room_is_what_the_positions_are_worth_now() {
+        // Four of 20% each doubled: 160% of the 180% that the account is worth, so 11.1% is left for the fifth.
+        let doubled: &[f64] = &[99.0, 99.0, 101.0, 202.0, 202.0, 202.0];
+        let later: &[f64] = &[99.0, 99.0, 99.0, 99.0, 101.0, 101.0];
+        let mut all: Vec<_> = ["A", "B", "C", "D"].map(|name| (name, doubled, 4.0)).to_vec();
+        all.push(("E", later, 4.0));
+        let shared = share(&all, None);
+        assert!(close(shared.report.trades[4].size.unwrap().position_pct, 100.0 - 160.0 / 1.8), "{:?}", shared.report.trades[4]);
+        let stats = shared.report.stats.unwrap();
+        assert!(close(stats.total_return_pct, 80.0) && close(stats.largest_position_pct, 20.0));
+        assert!(shared.in_use_pct > 0.0 && shared.in_use_pct <= 100.0);
+    }
+
+    #[test]
+    fn buy_and_hold_puts_an_equal_part_in_each() {
+        let shared = share(&[("A", &[99.0, 99.0, 99.0, 198.0], 4.0), ("B", &[90.0, 90.0, 90.0, 45.0], 4.0)], None);
+        assert!(close(shared.report.stats.unwrap().buy_hold_pct, 25.0));
+    }
+
+    #[test]
+    fn a_member_with_a_position_without_a_stop_stays_out_of_the_account() {
+        let up: &[f64] = &[99.0, 99.0, 110.0, 110.0, 121.0];
+        let shared = share(&[("A", up, 0.0), ("B", up, 4.0)], None);
+        assert_eq!((shared.parts[0].without_stop, shared.parts[0].trades), (1, 0));
+        assert_eq!((shared.parts[1].without_stop, shared.parts[1].trades), (0, 1));
+        assert!(shared.report.stats.is_some());
+        assert_eq!(share(&[("A", up, 0.0)], None).report, Report::default());
+    }
+
+    #[test]
+    fn the_latest_candles_are_the_same_days_for_all() {
+        let up: &[f64] = &[99.0, 99.0, 110.0, 110.0, 110.0, 110.0, 110.0, 110.0];
+        let shared = share(&[("A", up, 4.0), ("B", &up[..6], 4.0)], Some(3));
+        assert_eq!(shared.report.curve.len(), 3);
+        assert_eq!(shared.parts.iter().map(|p| p.from).collect::<Vec<_>>(), [Some(day(5)), Some(day(5))]);
+        assert_eq!(share(&[("A", up, 4.0), ("B", &up[..4], 4.0)], Some(3)).parts[1].from, None);
     }
 }

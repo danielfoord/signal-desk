@@ -201,6 +201,7 @@ export interface Stats {
 }
 
 export interface Trade {
+  symbol: string;
   side: Stance;
   entry_time: string;
   entry_price: number;
@@ -226,6 +227,32 @@ export interface Backtest {
   without_stop: number;
   trades: Trade[];
   curve: { time: string; strategy_pct: number; buy_hold_pct: number; drawdown_pct: number }[];
+}
+
+/** Which instruments share the account: the watchlist's on candles of this length, or the rotation's funds on daily ones. */
+export type Group = { watchlist: Timeframe } | "rotation";
+
+/** One of several instruments in the same account. */
+export interface Member {
+  symbol: string;
+  strategy: string;
+  /** The first candle it could trade on. */
+  from: string | null;
+  trades: number;
+  /** Signals that found the account full. They aren't offered again. */
+  no_room: number;
+  without_stop: number;
+  /** What its trades did to the account, added up. */
+  account_pct: number;
+}
+
+export interface Together extends Omit<Backtest, "strategy" | "caveat"> {
+  /** Null if each instrument followed its own. */
+  strategy: string | null;
+  members: Member[];
+  left_out: { symbol: string; why: string }[];
+  /** How much of the account was in positions, on average. */
+  in_use_pct: number;
 }
 
 export interface Mark {

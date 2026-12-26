@@ -67,6 +67,7 @@ pub fn run() {
             commands::watchlist,
             commands::chart,
             commands::backtest,
+            commands::backtest_together,
             commands::presets,
             commands::strategy_code,
             commands::check_strategy,
