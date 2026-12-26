@@ -4,7 +4,7 @@ use crate::{
     DomainError,
     market::{Instrument, Series, Symbol, Timeframe},
     review::{Review, Verdict},
-    sizing::{Size, Sizing},
+    sizing::{Room, Size, Sizing},
     strategy::{Plan, Stance},
 };
 use chrono::NaiveDateTime;
@@ -78,9 +78,9 @@ impl Proposal {
         Ok(Self { symbol: instrument.symbol.clone(), timeframe, time: last.time, close: last.close, previous, stance, size })
     }
 
-    /// Leaves the new position no more than this much risk, in percent of the account.
-    pub fn within(self, left_pct: f64) -> Self {
-        Self { size: self.size.map(|size| size.within(left_pct)), ..self }
+    /// Leaves the new position no more than this much room.
+    pub fn within(self, room: Room) -> Self {
+        Self { size: self.size.map(|size| size.within(room)), ..self }
     }
 
     /// Only a new position is worth Claude's time: it can't stop an exit anyway.

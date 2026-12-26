@@ -142,7 +142,7 @@
           {#each limits as [key, name, least] (key)}
             <label class="field"><span class="muted">{name}</span><input type="number" min={least} max={key === "risk_pct" ? 10 : 100} step="any" required bind:value={draft.sizing[key]} /></label>
           {/each}
-          <p class="muted">All in percent of your account. Risk is what a position loses at its stop. A price that jumps past the stop loses more.</p>
+          <p class="muted">All in percent of your account. Risk is what a position loses at its stop. All positions together never use more than your account. A price that jumps past the stop loses more.</p>
         </div>
       </section>
       <section>

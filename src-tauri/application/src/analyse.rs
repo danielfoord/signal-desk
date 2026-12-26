@@ -14,7 +14,7 @@ use signaldesk_domain::{
     market::{Instrument, Series, Timeframe},
     settings::Settings,
     signal::{Action, Proposal, Signal},
-    sizing::Sizing,
+    sizing::{Room, Size, Sizing},
     strategy::{Plan, Stance},
 };
 
@@ -78,15 +78,19 @@ impl Desk {
         if let Some(e) = trouble {
             report.problems.push(("calendar".into(), e));
         }
-        let mut left = settings.sizing.total_pct;
+        let mut room = settings.sizing.room();
         for instrument in &settings.instruments {
             // One that can't be read says so below.
-            left -= self.risk_held(&settings, instrument, timeframe, &journal).unwrap_or(0.0);
+            if let Ok(Some(size)) = self.held(&settings, instrument, timeframe, &journal) {
+                room.take(size);
+            }
         }
         for instrument in &settings.instruments {
-            match self.analyse_one(&settings, instrument, timeframe, &journal, calendar.as_ref(), review, left) {
+            match self.analyse_one(&settings, instrument, timeframe, &journal, calendar.as_ref(), review, room) {
                 Ok((outcome, warnings)) => {
-                    left -= outcome.signal.size.map_or(0.0, |size| size.risk_pct);
+                    if let Some(size) = outcome.signal.size {
+                        room.take(size);
+                    }
                     report.outcomes.push(outcome);
                     report.problems.extend(warnings.into_iter().map(|e| (instrument.symbol.to_string(), e)));
                 }
@@ -96,9 +100,15 @@ impl Desk {
         Ok(report)
     }
 
-    /// What the position an instrument's strategy already holds may lose at its stop, in percent of the account. One that
-    /// was held back when it should have opened isn't there.
-    fn risk_held(&self, settings: &Settings, instrument: &Instrument, timeframe: Timeframe, journal: &[Signal]) -> Result<f64, AppError> {
+    /// The size of the position an instrument's strategy already holds. One that was held back when it should have opened
+    /// isn't there, and one that found less room is as small as its signal said.
+    fn held(
+        &self,
+        settings: &Settings,
+        instrument: &Instrument,
+        timeframe: Timeframe,
+        journal: &[Signal],
+    ) -> Result<Option<Size>, AppError> {
         let series = self.series(settings, instrument, timeframe)?;
         let plan = settings.plan(instrument);
         let run = self.run_code(plan, instrument, &series, timeframe)?;
@@ -106,15 +116,15 @@ impl Desk {
         let stances = plan.stances(&series, timeframe, instrument.can_short());
         // Where the stance it still has began. One that changes now is another matter.
         let Some(opened) = (1..stances.len()).rev().find(|&i| stances[i] != stances[i - 1]).filter(|&i| i + 1 < stances.len()) else {
-            return Ok(0.0);
+            return Ok(None);
         };
         let candle = series.candles()[opened];
-        let mut entries = journal.iter().filter(|s| s.symbol == instrument.symbol && s.timeframe == timeframe && s.time == candle.time);
-        if entries.any(|s| s.vetoed || s.held_for.is_some()) {
-            return Ok(0.0);
+        let said = journal.iter().find(|s| s.symbol == instrument.symbol && s.timeframe == timeframe && s.time == candle.time);
+        if let Some(signal) = said.filter(|s| s.vetoed || s.held_for.is_some() || s.size.is_some()) {
+            return Ok(signal.size.filter(|_| signal.opens()));
         }
         let stop = plan.stops(&series, timeframe, instrument.can_short())[opened];
-        Ok(settings.sizing.size(stances[opened], candle.close, stop).map_or(0.0, |size| size.risk_pct))
+        Ok(settings.sizing.size(stances[opened], candle.close, stop))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -126,13 +136,13 @@ impl Desk {
         journal: &[Signal],
         calendar: Option<&Calendar>,
         review: bool,
-        risk_left: f64,
+        room: Room,
     ) -> Result<(Outcome, Vec<AppError>), AppError> {
         let series = self.series(settings, instrument, timeframe)?;
         let plan = settings.plan(instrument);
         let run = self.run_code(plan, instrument, &series, timeframe)?;
         let plan = plan.after(run.as_ref());
-        let proposal = Proposal::from_rule(&series, plan, instrument, timeframe, &settings.sizing)?.within(risk_left);
+        let proposal = Proposal::from_rule(&series, plan, instrument, timeframe, &settings.sizing)?.within(room);
         let journalled = journal.iter().find(|s| s.symbol == instrument.symbol && s.timeframe == timeframe && s.time == proposal.time());
         let mut warnings = Vec::new();
         if let (Some(signal), false) = (journalled, settings.sample_data) {
@@ -210,7 +220,7 @@ pub fn describe(s: &Signal) -> String {
                     size.stop, size.position_pct, size.risk_pct
                 )
             }
-            Some(_) => "\n  No room: open positions already use up the total risk".into(),
+            Some(_) => "\n  No room: open positions already use the whole account, or all the risk they may take together".into(),
             None => "\n  No stop, so no size: nothing limits the loss".into(),
         };
     }
@@ -230,8 +240,12 @@ pub fn describe(s: &Signal) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fakes::{World, desk};
+    use crate::{
+        fakes::{World, desk},
+        ports::{CandleStore, Journal},
+    };
     use signaldesk_domain::{
+        market::Symbol,
         review::Verdict,
         rules::{Comparison, Condition, Operand, Rules},
     };
@@ -284,6 +298,37 @@ mod tests {
     }
 
     #[test]
+    fn positions_share_the_account() {
+        let opened = desk(World::buying()).0.analyse(Timeframe::D1, false).unwrap().outcomes.remove(0).signal;
+        let sizes = |earlier, said: Option<f64>| {
+            let (desk, world) = desk(World::buying());
+            world.also_buying("MSFT", earlier);
+            let mut settings = desk.settings().unwrap();
+            // A tight stop, so that the account runs out long before the risk does.
+            settings.sizing.most_pct = 60.0;
+            settings.strategies = vec![trend(1.0)];
+            for i in &mut settings.instruments {
+                i.strategy = Some("Trend".into());
+            }
+            world.put_settings(settings);
+            if let Some(position_pct) = said {
+                let series = world.load(&Symbol::new("MSFT").unwrap(), Timeframe::D1).unwrap();
+                let candle = series.candles()[series.len() - 2];
+                let size = Size { stop: candle.close * 0.99, position_pct, risk_pct: position_pct / 100.0 };
+                world
+                    .append(&Signal { symbol: Symbol::new("MSFT").unwrap(), time: candle.time, size: Some(size), ..opened.clone() })
+                    .unwrap();
+            }
+            let signals = desk.analyse(Timeframe::D1, false).unwrap().outcomes;
+            signals.into_iter().map(|o| o.signal.size.map(|s| s.position_pct.round())).collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(0, None), [Some(60.0), Some(40.0)]);
+        assert_eq!(sizes(1, None), [Some(40.0), None]);
+        // What found no room then takes none now.
+        assert_eq!(sizes(1, Some(0.0)), [Some(60.0), None]);
+    }
+
+    #[test]
     fn a_new_position_has_a_size_as_far_as_the_total_risk_allows() {
         let stopped = trend(10.0);
         let sized = |total_pct, rules: Rules| {
@@ -304,7 +349,7 @@ mod tests {
         let bare = sized(5.0, Rules { stop_pct: 0.0, ..stopped });
         assert_eq!(bare.size, None);
         assert!(describe(&bare).contains("No stop, so no size"));
-        let full = Signal { size: size.within(0.0).into(), ..signal };
+        let full = Signal { size: size.within(Room { risk_pct: 0.0, position_pct: 100.0 }).into(), ..signal };
         assert!(describe(&full).contains("No room"));
     }
 
