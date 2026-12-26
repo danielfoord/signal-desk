@@ -69,6 +69,12 @@ export interface Draft {
   notes: string;
 }
 
+export interface Exported {
+  path: string;
+  /** What can't be the same in the other program. */
+  notes: string;
+}
+
 export interface RotationSettings {
   on: boolean;
   hold: number;

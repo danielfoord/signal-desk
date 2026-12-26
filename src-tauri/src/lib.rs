@@ -72,6 +72,7 @@ pub fn run() {
             commands::check_strategy,
             commands::draft_strategy,
             commands::export_mql5,
+            commands::export_pine,
             commands::rotation,
             commands::update_rotation,
             commands::scorecard,

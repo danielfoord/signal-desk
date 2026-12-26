@@ -26,6 +26,8 @@ export interface Api {
   draftStrategy(wish: string, current: T.Rules | null): Promise<T.Draft>;
   /** Writes an indicator for MetaTrader 5 and gives the file. */
   exportMql5(rules: T.Rules): Promise<string>;
+  /** Claude converts it to a Pine Script strategy for TradingView. */
+  exportPine(rules: T.Rules): Promise<T.Exported>;
   rotation(): Promise<T.Rotation>;
   /** Downloads the funds' candles that are behind, and puts the month on record if rotation is on. */
   updateRotation(): Promise<T.RotationUpdate>;

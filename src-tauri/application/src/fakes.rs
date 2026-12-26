@@ -34,6 +34,8 @@ struct State {
     verdict: Verdict,
     drawings: Vec<DrawingRequest>,
     draft: Rules,
+    /// What Claude converts to, one after the other.
+    conversions: Vec<String>,
     /// What Claude was last asked to change.
     changed: Option<Rules>,
     rotation_candles: HashMap<Symbol, Series>,
@@ -68,6 +70,7 @@ impl Default for State {
             verdict: Verdict::Agree,
             drawings: Vec::new(),
             draft: Rules::default(),
+            conversions: Vec::new(),
             changed: None,
             rotation_candles: HashMap::new(),
             rotation: Vec::new(),
@@ -168,6 +171,9 @@ impl World {
     }
     pub fn will_draft(&self, rules: Rules) {
         self.0.lock().unwrap().draft = rules;
+    }
+    pub fn will_convert(&self, codes: &[&str]) {
+        self.0.lock().unwrap().conversions = codes.iter().rev().map(|c| c.to_string()).collect();
     }
     pub fn changed(&self) -> Option<Rules> {
         self.0.lock().unwrap().changed.clone()
@@ -324,9 +330,21 @@ impl Exporter for World {
     fn mql5(&self, rules: &Rules) -> Result<PathBuf, PortError> {
         Ok(PathBuf::from(format!("{}.mq5", rules.name)))
     }
+    fn check_pine(&self, decision: &str) -> Result<(), String> {
+        if decision == "bad" { Err("that is bad".into()) } else { Ok(()) }
+    }
+    fn pine(&self, rules: &Rules, _: &str) -> Result<PathBuf, PortError> {
+        Ok(PathBuf::from(format!("{}.pine", rules.name)))
+    }
 }
 
 impl Claude for World {
+    fn to_pine(&self, _: &Credential, _: &str, rules: &Rules, wrong: Option<(&str, &str)>) -> Result<Conversion, PortError> {
+        let mut state = self.0.lock().unwrap();
+        state.questions.push(wrong.map_or("convert", |(_, why)| why).into());
+        state.changed = Some(rules.clone());
+        Ok(Conversion { code: state.conversions.pop().unwrap(), notes: "n".into() })
+    }
     fn draft(
         &self,
         _: &Credential,

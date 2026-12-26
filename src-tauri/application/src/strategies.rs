@@ -1,6 +1,9 @@
-//! Strategies of the user's own: having Claude draft one, and taking one to MetaTrader. They are kept in the settings.
+//! Strategies of the user's own: having Claude draft one, and taking one to MetaTrader or TradingView. They are kept in the settings.
 
-use crate::{AppError, Desk, ports::Draft};
+use crate::{
+    AppError, Desk, PortError,
+    ports::{Draft, Exported},
+};
 use signaldesk_domain::{
     DomainError,
     code::{self, Fault, Run},
@@ -82,6 +85,23 @@ impl Desk {
         }
         Ok(self.exporter.mql5(rules)?)
     }
+
+    /// Any strategy can go: each can be written out as code, which Claude converts. A try that can't be used goes back once.
+    pub fn export_pine(&self, rules: &Rules) -> Result<Exported, AppError> {
+        rules.validate()?;
+        let rules = as_code(rules);
+        if let Some(fault) = self.check_strategy(&rules) {
+            return Err(DomainError::Code(fault).into());
+        }
+        let settings = self.settings()?;
+        let credential = self.credential()?;
+        let mut made = self.claude.to_pine(&credential, &settings.model, &rules, None)?;
+        if let Err(why) = self.exporter.check_pine(&made.code) {
+            made = self.claude.to_pine(&credential, &settings.model, &rules, Some((&made.code, &why)))?;
+            self.exporter.check_pine(&made.code).map_err(|why| PortError(format!("Claude's conversion can't be used: {why}")))?;
+        }
+        Ok(Exported { path: self.exporter.pine(&rules, &made.code)?, notes: made.notes })
+    }
 }
 
 #[cfg(test)]
@@ -145,6 +165,27 @@ mod tests {
         let (desk, _) = desk(World::sample());
         assert_eq!(desk.export_mql5(&buy_and_stop()).unwrap(), PathBuf::from("Buy and stop.mq5"));
         assert!(desk.export_mql5(&Rules::default()).is_err());
+    }
+
+    #[test]
+    fn any_strategy_is_converted_and_a_bad_try_goes_back_once() {
+        let (desk, world) = desk(World::sample());
+        world.will_convert(&["target := LONG"]);
+        assert_eq!(desk.export_pine(&buy_and_stop()), Err(AppError::SignedOut));
+        desk.sign_in(&mut |_| {}).unwrap();
+        // One made of conditions goes as code.
+        let done = desk.export_pine(&buy_and_stop()).unwrap();
+        assert_eq!((done.path, done.notes.as_str()), (PathBuf::from("Buy and stop.pine"), "n"));
+        assert!(world.changed().unwrap().code.unwrap().contains("fn candle()"));
+        world.will_convert(&["bad", "target := LONG"]);
+        assert!(desk.export_pine(&coded("LONG")).is_ok());
+        assert_eq!(world.questions(), ["convert", "convert", "that is bad"]);
+        world.will_convert(&["bad", "bad"]);
+        assert!(desk.export_pine(&coded("LONG")).unwrap_err().to_string().contains("that is bad"));
+        // What doesn't make sense or run here isn't sent.
+        let asked = world.questions().len();
+        assert!(desk.export_pine(&Rules::default()).is_err() && desk.export_pine(&coded("wrong")).is_err());
+        assert_eq!(world.questions().len(), asked);
     }
 
     #[test]
