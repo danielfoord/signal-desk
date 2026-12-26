@@ -60,8 +60,8 @@ Claude gives its judgement and can only hold a new position back.
     rotation was turned on counts from the next open.
 11. A position is sized so that its stop costs at most the risk of one trade, 1% of the account until the user says otherwise.
     It is never larger than the largest position, 20%, and nothing is borrowed. Without a stop it has no size.
-12. All open positions together risk at most the total, 5%. A new one gets what is left. This holds for signals: a backtest
-    looks at one instrument.
+12. All open positions together risk at most the total, 5%, and never use more than the account. A new one gets what is
+    left. This holds for signals: a backtest looks at one instrument.
 
 ## Layers
 

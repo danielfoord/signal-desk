@@ -39,7 +39,7 @@
         </div>
         <p class="muted">Size and risk are in percent of your account. A price that jumps past the stop loses more.</p>
       {:else if signal.size}
-        <p><strong>No room for this position.</strong> Open positions already use up the total risk set in Settings.</p>
+        <p><strong>No room for this position.</strong> Open positions already use your whole account, or all the risk that Settings allows them together.</p>
       {:else}
         <p><strong>No stop, so no size.</strong> Nothing limits what this position could lose.</p>
       {/if}
