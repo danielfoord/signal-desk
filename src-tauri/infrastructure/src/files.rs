@@ -334,6 +334,7 @@ mod tests {
             vetoed: false,
             held_for: None,
             review: None,
+            size: None,
         };
         journal.append(&signal).unwrap();
         journal.append(&signal).unwrap();

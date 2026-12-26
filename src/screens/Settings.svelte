@@ -19,6 +19,8 @@
   const requests = $derived(draft ? Math.ceil(1440 / minutesOf(draft.timeframe)) * draft.instruments.length : 0);
   const rules: [keyof T.Settings["strategy"], string][] = [["fast", "Fast average (bars)"], ["slow", "Slow average (bars)"], ["rsi_period", "RSI period (bars)"], ["rsi_max_long", "RSI ceiling for longs"], ["rsi_min_short", "RSI floor for shorts"]];
 
+  const limits: [keyof T.Sizing, string, number][] = [["risk_pct", "Risk per trade (%)", 0.01], ["most_pct", "Largest position (%)", 0.1], ["total_pct", "Risk of all positions (%)", 0.01]];
+
   onMount(() =>
     void desk.attempt("Loading", async () => {
       draft = await desk.api.settings();
@@ -134,6 +136,15 @@
       </section>
     </div>
     <div class="column">
+      <section>
+        <div class="ph"><h2>Position size</h2></div>
+        <div class="box">
+          {#each limits as [key, name, least] (key)}
+            <label class="field"><span class="muted">{name}</span><input type="number" min={least} max={key === "risk_pct" ? 10 : 100} step="any" required bind:value={draft.sizing[key]} /></label>
+          {/each}
+          <p class="muted">All in percent of your account. Risk is what a position loses at its stop. A price that jumps past the stop loses more.</p>
+        </div>
+      </section>
       <section>
         <div class="ph"><h2>Built-in rule and data</h2></div>
         <div class="box">

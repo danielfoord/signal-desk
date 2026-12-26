@@ -4,6 +4,7 @@ use crate::{
     DomainError,
     market::{Instrument, Series, Symbol, Timeframe},
     review::{Review, Verdict},
+    sizing::{Size, Sizing},
     strategy::{Plan, Stance},
 };
 use chrono::NaiveDateTime;
@@ -32,6 +33,16 @@ pub struct Signal {
     #[serde(default)]
     pub held_for: Option<String>,
     pub review: Option<Review>,
+    /// How big the position that it opens may be. None without a stop.
+    #[serde(default)]
+    pub size: Option<Size>,
+}
+
+impl Signal {
+    /// Whether it opens a position, and nothing held that back.
+    pub fn opens(&self) -> bool {
+        self.stance != self.previous && self.stance != Stance::Flat && !self.vetoed && self.held_for.is_none()
+    }
 }
 
 /// A signal before Claude has had a say.
@@ -43,25 +54,33 @@ pub struct Proposal {
     close: f64,
     previous: Stance,
     stance: Stance,
+    size: Option<Size>,
 }
 
 impl Proposal {
     /// What the rule says about the latest candle. The series must hold closed candles only.
-    pub fn from_rule(series: &Series, plan: Plan, instrument: &Instrument, timeframe: Timeframe) -> Result<Self, DomainError> {
+    pub fn from_rule(
+        series: &Series,
+        plan: Plan,
+        instrument: &Instrument,
+        timeframe: Timeframe,
+        sizing: &Sizing,
+    ) -> Result<Self, DomainError> {
         plan.fits(timeframe, instrument.class)?;
         let needed = plan.warm_up() + 1;
         let (Some(last), true) = (series.last(), series.len() >= needed) else {
             return Err(DomainError::NotEnoughCandles { needed, have: series.len() });
         };
         let stances = plan.stances(series, timeframe, instrument.can_short());
-        Ok(Self {
-            symbol: instrument.symbol.clone(),
-            timeframe,
-            time: last.time,
-            close: last.close,
-            previous: stances[stances.len() - 2],
-            stance: stances[stances.len() - 1],
-        })
+        let (previous, stance) = (stances[stances.len() - 2], stances[stances.len() - 1]);
+        let stop = plan.stops(series, timeframe, instrument.can_short()).pop().flatten();
+        let size = if stance == previous { None } else { sizing.size(stance, last.close, stop) };
+        Ok(Self { symbol: instrument.symbol.clone(), timeframe, time: last.time, close: last.close, previous, stance, size })
+    }
+
+    /// Leaves the new position no more than this much risk, in percent of the account.
+    pub fn within(self, left_pct: f64) -> Self {
+        Self { size: self.size.map(|size| size.within(left_pct)), ..self }
     }
 
     /// Only a new position is worth Claude's time: it can't stop an exit anyway.
@@ -92,6 +111,7 @@ impl Proposal {
             stance: self.stance,
             action,
             vetoed,
+            size: self.size.filter(|_| !vetoed && held_for.is_none()),
             held_for,
             review,
         }
@@ -124,7 +144,7 @@ mod tests {
 
     fn proposal(previous: Stance, stance: Stance) -> Proposal {
         let symbol = Symbol::new("X").unwrap();
-        Proposal { symbol, timeframe: Timeframe::D1, time: NaiveDateTime::default(), close: 1.0, previous, stance }
+        Proposal { symbol, timeframe: Timeframe::D1, time: NaiveDateTime::default(), close: 1.0, previous, stance, size: None }
     }
 
     #[test]
@@ -155,14 +175,14 @@ mod tests {
         };
         let strategy = Strategy { fast: 5, slow: 20, ..Strategy::default() };
         let series = wave(120);
-        let proposal = Proposal::from_rule(&series, Plan::from(&strategy), &instrument, Timeframe::D1).unwrap();
+        let proposal = Proposal::from_rule(&series, Plan::from(&strategy), &instrument, Timeframe::D1, &Sizing::default()).unwrap();
         assert_eq!(proposal.time(), series.last().unwrap().time);
         let (previous, stance) = proposal.stances();
         assert_eq!(proposal.needs_review(), previous != stance && stance != Stance::Flat);
         let signal = proposal.decide(None, None);
         assert_eq!((signal.previous, signal.stance, signal.vetoed), (previous, stance, false));
         assert_eq!(
-            Proposal::from_rule(&wave(10), Plan::from(&strategy), &instrument, Timeframe::D1),
+            Proposal::from_rule(&wave(10), Plan::from(&strategy), &instrument, Timeframe::D1, &Sizing::default()),
             Err(DomainError::NotEnoughCandles { needed: 21, have: 10 })
         );
     }

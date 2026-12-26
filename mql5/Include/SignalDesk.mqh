@@ -731,7 +731,7 @@ void sd_rules(const double &opens[], const double &highs[], const double &lows[]
 }
 
 // vwap_pullback.rs
-void sd_vwap_pullback(const double &opens[], const double &highs[], const double &lows[], const double &closes[], const double &volumes[], const int &days[], int bar_minutes, int sides, int bias, double target, bool can_short, double &vwap[], int &out[])
+void sd_vwap_pullback(const double &opens[], const double &highs[], const double &lows[], const double &closes[], const double &volumes[], const int &days[], int bar_minutes, int sides, int bias, double target, bool can_short, double &vwap[], double &stops[], int &out[])
 {
    int len = ArraySize(closes);
    int ripe = ((59 + bar_minutes) / bar_minutes);
@@ -797,6 +797,7 @@ void sd_vwap_pullback(const double &opens[], const double &highs[], const double
       average = (first + (moved / weight));
       deviation = MathSqrt(MathMax(((squares / weight) - ((moved / weight) * (moved / weight))), 0.0));
       vwap[i] = average;
+      stops[i] = 0.0;
       double wide = MathMax(deviation, ((i < 13) ? 0.0 : (0.4 * atr)));
       bool ready = (((i >= 13) && (bars >= ripe)) && (wide > 0.0));
       double clear = (0.15 * wide);
@@ -864,6 +865,7 @@ void sd_vwap_pullback(const double &opens[], const double &highs[], const double
             position = (buys ? 1 : (-1));
             decided = i;
             risk = room;
+            stops[i] = (closes[i] - (room * ((double)(position))));
             safe = false;
             trades += 1;
          }

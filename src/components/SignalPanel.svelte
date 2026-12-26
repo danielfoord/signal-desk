@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Desk } from "../lib/desk.svelte";
-  import { badge, clock, headline, isoDay, percent, price, timeframeName } from "../lib/format";
+  import { badge, clock, headline, isoDay, opens, percent, price, timeframeName, unstopped } from "../lib/format";
 
   let { desk }: { desk: Desk } = $props();
   const chart = $derived(desk.chart);
@@ -29,6 +29,22 @@
       <div><span class="cap">RSI {chart.rsi_period}</span>{chart.rsi.at(-1)?.toFixed(1) ?? "–"}</div>
     </div>
   </section>
+  {#if opens(signal)}
+    <section aria-label="Position size">
+      {#if signal.size && signal.size.position_pct > 0}
+        <div class="cells mono first">
+          <div><span class="cap">Stop</span>{price(signal.size.stop)}</div>
+          <div><span class="cap">Size</span>{signal.size.position_pct.toFixed(1)}%</div>
+          <div><span class="cap">Risk</span>{signal.size.risk_pct.toFixed(2)}%</div>
+        </div>
+        <p class="muted">Size and risk are in percent of your account. A price that jumps past the stop loses more.</p>
+      {:else if signal.size}
+        <p><strong>No room for this position.</strong> Open positions already use up the total risk set in Settings.</p>
+      {:else}
+        <p><strong>No stop, so no size.</strong> Nothing limits what this position could lose.</p>
+      {/if}
+    </section>
+  {/if}
   <section>
     {#if signal.review}
       <div class="head">
@@ -50,11 +66,16 @@
     {#each chart.rule as sentence (sentence)}<p class="muted rule">{sentence}.</p>{/each}
     {#if chart.caveat}<p class="rule">{chart.caveat}.</p>{/if}
     <h2>Backtest · {chart.symbol} {timeframeName(chart.timeframe)}</h2>
-    <div class="kv"><span class="muted">Return</span><span>{percent(chart.backtest.total_return_pct)}</span></div>
+    {#if chart.backtest}
+    <div class="kv"><span class="muted">Account return</span><span>{percent(chart.backtest.total_return_pct)}</span></div>
     <div class="kv"><span class="muted">Buy and hold</span><span>{percent(chart.backtest.buy_hold_pct)}</span></div>
     <div class="kv"><span class="muted">Max drawdown</span><span>{Math.abs(chart.backtest.max_drawdown_pct).toFixed(1)}%</span></div>
     <div class="kv"><span class="muted">Sharpe</span><span>{chart.backtest.sharpe.toFixed(2)}</span></div>
     <div class="kv"><span class="muted">Trades · win rate</span><span>{chart.backtest.trades} · {chart.backtest.win_rate_pct.toFixed(0)}%</span></div>
+    <div class="kv"><span class="muted">Worst loss</span><span>{chart.backtest.worst_loss_pct.toFixed(2)}%</span></div>
+    {:else}
+    <p class="rule">No figures: {unstopped(chart.without_stop)}.</p>
+    {/if}
   </section>
 {/if}
 
@@ -65,6 +86,7 @@
   .big { font-size: 22px; line-height: 28px; font-weight: 600; }
   .cells { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 1px; margin-top: 10px; background: var(--line); border: 1px solid var(--line); }
   .cells div { background: var(--surface); padding: 6px 8px; font-size: 14px; }
+  .cells.first { margin-top: 0; }
   .cells .cap { display: block; }
   .blackout { border: 1px solid var(--warn); border-radius: 3px; padding: 8px; margin: 12px 12px 0; }
 </style>

@@ -167,6 +167,15 @@ impl Plan<'_> {
         }
     }
 
+    /// The stop of a position that opens at each close. None where nothing says when it is wrong.
+    pub fn stops(&self, series: &Series, timeframe: Timeframe, can_short: bool) -> Vec<Option<f64>> {
+        match self {
+            Self::BuiltIn(_) => vec![None; series.len()],
+            Self::Own(rules) => rules.decide(series, timeframe, can_short).1,
+            Self::Ran(_, run) => (0..series.len()).map(|i| run.stops.get(i).copied().flatten()).collect(),
+        }
+    }
+
     /// The indicators it uses that share the scale of the price.
     pub fn lines(&self, series: &Series) -> Vec<Line> {
         if let Self::Own(rules) = self

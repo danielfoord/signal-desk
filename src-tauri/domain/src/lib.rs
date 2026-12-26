@@ -22,6 +22,7 @@ pub mod sentiment;
 pub mod session;
 pub mod settings;
 pub mod signal;
+pub mod sizing;
 pub mod strategy;
 
 pub use error::DomainError;

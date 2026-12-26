@@ -5,6 +5,7 @@
 /// `sides`: 0 both, 1 long only, 2 short only. `bias`, by how far today's VWAP has moved from yesterday's: 0 none, 1 no
 /// position against a move, 2 only with one. `target` is in times the risk. `days` are those of `trading_day`. Bars without
 /// volume count the same. `vwap` gets the average itself, and `out` the position to hold at each close.
+/// `stops` gets the stop of a position at the close that opens it, and 0 elsewhere.
 pub fn vwap_pullback(
     opens: &[f64],
     highs: &[f64],
@@ -18,6 +19,7 @@ pub fn vwap_pullback(
     target: f64,
     can_short: bool,
     vwap: &mut [f64],
+    stops: &mut [f64],
     out: &mut [i32],
 ) {
     let len: usize = closes.len();
@@ -86,6 +88,7 @@ pub fn vwap_pullback(
         average = first + moved / weight;
         deviation = (squares / weight - (moved / weight) * (moved / weight)).max(0.0).sqrt();
         vwap[i] = average;
+        stops[i] = 0.0;
 
         let wide: f64 = deviation.max(if i < 13 { 0.0 } else { 0.4 * atr });
         let ready: bool = i >= 13 && bars >= ripe && wide > 0.0;
@@ -160,6 +163,7 @@ pub fn vwap_pullback(
                 position = if buys { 1 } else { -1 };
                 decided = i;
                 risk = room;
+                stops[i] = closes[i] - room * position as f64;
                 safe = false;
                 trades += 1;
             }

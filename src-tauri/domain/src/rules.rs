@@ -374,8 +374,8 @@ impl Rules {
         self.pullback?;
         let [opens, highs, lows, closes, volumes] = columns(series);
         let days = session::of(series, Timeframe::M15, self.session).days;
-        let (mut vwap, mut signs) = (vec![0.0; series.len()], vec![0; series.len()]);
-        vwap_pullback(&opens, &highs, &lows, &closes, &volumes, &days, 15, 0, 0, 2.0, false, &mut vwap, &mut signs);
+        let (mut vwap, mut stops, mut signs) = (vec![0.0; series.len()], vec![0.0; series.len()], vec![0; series.len()]);
+        vwap_pullback(&opens, &highs, &lows, &closes, &volumes, &days, 15, 0, 0, 2.0, false, &mut vwap, &mut stops, &mut signs);
         Some(vwap.into_iter().enumerate().map(|(i, v)| (i > 0 && days[i] == days[i - 1]).then_some(v)).collect())
     }
 
@@ -499,11 +499,17 @@ impl Rules {
 
     /// The position to hold, decided at each candle's close.
     pub fn stances(&self, series: &Series, timeframe: Timeframe, can_short: bool) -> Vec<Stance> {
+        self.decide(series, timeframe, can_short).0
+    }
+
+    /// The position to hold at each close, and the stop of one that opens there.
+    pub(crate) fn decide(&self, series: &Series, timeframe: Timeframe, can_short: bool) -> (Vec<Stance>, Vec<Option<f64>>) {
         let [opens, highs, lows, closes, volumes] = columns(series);
         let clock = session::of(series, timeframe, self.session);
         let mut signs = vec![0; series.len()];
         if let Some(p) = self.pullback {
-            let (minutes, mut vwap) = (timeframe.duration().num_minutes() as i32, vec![0.0; series.len()]);
+            let minutes = timeframe.duration().num_minutes() as i32;
+            let (mut vwap, mut stops) = (vec![0.0; series.len()], vec![0.0; series.len()]);
             let (sides, bias) = (p.sides as i32, p.bias as i32);
             vwap_pullback(
                 &opens,
@@ -518,9 +524,11 @@ impl Rules {
                 p.target_r,
                 can_short,
                 &mut vwap,
+                &mut stops,
                 &mut signs,
             );
-            return signs.into_iter().map(Stance::from_sign).collect();
+            let stops = stops.into_iter().map(|stop| (stop != 0.0).then_some(stop)).collect();
+            return (signs.into_iter().map(Stance::from_sign).collect(), stops);
         }
         let t = self.table();
         rules(
@@ -546,7 +554,12 @@ impl Rules {
             can_short,
             &mut signs,
         );
-        signs.into_iter().map(Stance::from_sign).collect()
+        let stances: Vec<Stance> = signs.into_iter().map(Stance::from_sign).collect();
+        let stop = |(close, side): (&f64, &Stance)| {
+            (self.stop_pct > 0.0 && *side != Stance::Flat).then(|| close * (1.0 - side.sign() * self.stop_pct / 100.0))
+        };
+        let stops = closes.iter().zip(&stances).map(stop).collect();
+        (stances, stops)
     }
 }
 

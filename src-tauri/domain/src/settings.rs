@@ -6,6 +6,7 @@ use crate::{
     market::{AssetClass, Costs, Instrument, Symbol, Timeframe},
     rotation::Rotation,
     rules::Rules,
+    sizing::Sizing,
     strategy::{Plan, Strategy},
 };
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,8 @@ pub struct Settings {
     pub news_in_review: bool,
     /// The numbers of the built-in rule.
     pub strategy: Strategy,
+    /// How big a position may be.
+    pub sizing: Sizing,
     pub rotation: Rotation,
     /// The user's own.
     pub strategies: Vec<Rules>,
@@ -56,6 +59,7 @@ impl Default for Settings {
             news_guard: NewsGuard::default(),
             news_in_review: true,
             strategy: Strategy::default(),
+            sizing: Sizing::default(),
             rotation: Rotation::default(),
             strategies: Vec::new(),
             instruments: vec![
@@ -72,6 +76,7 @@ impl Settings {
     pub fn validate(&self) -> Result<(), DomainError> {
         let fail = |why: &str| Err(DomainError::InvalidSettings(why.into()));
         self.strategy.validate()?;
+        self.sizing.validate()?;
         self.rotation.validate()?;
         if self.model.trim().is_empty() {
             return fail("name a Claude model");

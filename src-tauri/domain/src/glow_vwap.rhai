@@ -140,6 +140,7 @@ fn candle() {
     let room = max(abs(gap) + wide, 0.75 * this.atr);
     if (buys || sells) && room <= 3.0 * this.atr {
         this.risk = room;
+        stop_at(if buys { close - room } else { close + room });
         this.safe = false;
         this.trades += 1;
         return if buys { LONG } else { SHORT };

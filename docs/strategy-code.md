@@ -13,7 +13,10 @@ fn candle() {
         if close < sma(50) || gain <= -STOP { return FLAT; }
         return LONG;
     }
-    if close > highest_high(20) && close > sma(200) { return LONG; }
+    if close > highest_high(20) && close > sma(200) {
+        stop_at(close * (1.0 - STOP / 100.0));
+        return LONG;
+    }
     FLAT
 }
 ```
@@ -57,6 +60,12 @@ Other functions don't see `this`: hand them what they need. `return` leaves a fu
 | `entry_close` | The close that decided it |
 | `bars_held` | Candles since then |
 | `can_short` | Whether this instrument may go short. If not, `SHORT` counts as `FLAT` |
+
+## The stop
+
+`stop_at(price)` says where a new position is wrong: under the price for a long, over it for a short. Call it on the candle that returns `LONG` or `SHORT`. The app sizes the position by it, so that reaching the stop costs the part of the account chosen in Settings. Both sides need one: without it a position has no size, and a backtest has no figures.
+
+It doesn't close the position. The code still does that, as above, so keep both the same.
 
 ## Indicators
 

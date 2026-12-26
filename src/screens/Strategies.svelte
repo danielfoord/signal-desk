@@ -3,7 +3,7 @@
   import Markdown from "../components/Markdown.svelte";
   import OperandField from "../components/OperandField.svelte";
   import type { Desk } from "../lib/desk.svelte";
-  import { minutesOf, percent, timeframeName, timeframes, withinTheDay } from "../lib/format";
+  import { minutesOf, percent, timeframeName, timeframes, unstopped, withinTheDay } from "../lib/format";
   import type * as T from "../lib/types";
 
   let { desk }: { desk: Desk } = $props();
@@ -19,6 +19,8 @@
   let tested = $state("");
   /** What was last done with the strategy. */
   let done = $state("");
+  /** Why the test gave no figures. */
+  let none = $state("");
   /** What Claude said about the last conversion. */
   let converted = $state("");
 
@@ -44,10 +46,11 @@
   const figures = $derived(
     stats
       ? [
-          ["Net return", percent(stats.total_return_pct)],
+          ["Account return", percent(stats.total_return_pct)],
           ["Buy and hold", percent(stats.buy_hold_pct)],
           ["Max drawdown", `${Math.abs(stats.max_drawdown_pct).toFixed(1)}%`],
           ["Sharpe", stats.sharpe.toFixed(2)],
+          ["Worst loss", `${stats.worst_loss_pct.toFixed(2)}%`],
           ["Trades", String(stats.trades)],
           ["Win rate", `${stats.win_rate_pct.toFixed(0)}%`],
           ["Profit factor", stats.profit_factor?.toFixed(2) ?? "–"],
@@ -116,6 +119,7 @@ fn candle() {
     checked = false;
     desk.editing = { rules: structuredClone($state.snapshot(rules)) as T.Rules, saved: name, notes: "" };
     stats = null;
+    none = "";
     tested = done = converted = "";
     if (withinTheDay(rules) && minutesOf(timeframe) > 30) timeframe = "15min";
   }
@@ -147,10 +151,12 @@ fn candle() {
   const test = () =>
     desk.attempt("Backtesting", async () => {
       stats = null;
-      tested = "";
+      tested = none = "";
       if (coded && (fault = await desk.api.checkStrategy(rulesNow()))) throw `The code has a fault${fault.line ? ` on line ${fault.line}` : ""}: ${fault.message}`;
-      stats = (await desk.api.backtest(symbol, timeframe, null, rulesNow())).stats;
-      tested = `${symbol} ${timeframeName(timeframe)} · ${stats.bars} bars · run at ${new Date().toLocaleTimeString("en-GB")}`;
+      const result = await desk.api.backtest(symbol, timeframe, null, rulesNow());
+      stats = result.stats;
+      if (!stats) none = `No account figures: ${unstopped(result.without_stop)}.`;
+      tested = `${symbol} ${timeframeName(timeframe)} · ${stats ? `${stats.bars} bars · ` : ""}run at ${new Date().toLocaleTimeString("en-GB")}`;
     });
 
   async function save() {
@@ -300,6 +306,7 @@ fn candle() {
         <button disabled={busy} onclick={test}>Backtest</button>
       </div>
       <p class="mono" aria-live="polite">{tested}</p>
+      {#if none}<p role="status">{none}</p>{/if}
       {#each figures as [name, value] (name)}<div class="kv"><span class="muted">{name}</span><span class="mono">{value}</span></div>{/each}
       {#if stats?.trades === 0}<p class="muted">Its conditions to open never held on these candles.</p>{:else if stats && stats.trades < 30}<p class="muted">{stats.trades} trades is a small sample.</p>{/if}
     </div>

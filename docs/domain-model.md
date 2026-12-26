@@ -29,6 +29,9 @@ Claude gives its judgement and can only hold a new position back.
 | Veto | A review that disagrees with opening a position. Nothing is opened. |
 | Blackout | The time around scheduled news when no new position is opened. |
 | Sentiment | Claude's reading of public news about an instrument, with links. |
+| Stop | The price at which a position is wrong. The strategy names it when the position opens, and closes the position itself. |
+| Risk | What a position loses at its stop, in percent of the account. A price that jumps past the stop loses more. |
+| Size | How much of the account a position may use: the risk divided by the distance to the stop, up to the largest position. |
 | Journal | Every signal made going forward. It is only added to. |
 | Scorecard | How journalled signals did, split by whether Claude agreed. |
 | Rotation | A few funds ranked once a month, of which the best are held in equal shares until the next. It is off until the user turns it on. |
@@ -44,6 +47,7 @@ Claude gives its judgement and can only hold a new position back.
 2. Claude and the news calendar can hold back a new position. Neither can block an exit.
 3. A candle that is still forming is never used.
 4. Backtests fill at the next bar's open and include costs. They leave out Claude and past blackouts.
+   Their figures are those of the whole account, with every position sized by its stop. If any had no stop there are none.
 5. The scorecard judges only journalled signals. Nothing is backfilled.
 6. Sample data is never journalled.
 7. Code sees closed candles up to the one it decides, and nothing else: no files, no network, no clock. See
@@ -54,6 +58,10 @@ Claude gives its judgement and can only hold a new position back.
    this month come from the same code. It never goes short, and Claude and the news have no say in it.
 10. A month goes on record once every fund has its candles, and stays as it was said. A month that began before the
     rotation was turned on counts from the next open.
+11. A position is sized so that its stop costs at most the risk of one trade, 1% of the account until the user says otherwise.
+    It is never larger than the largest position, 20%, and nothing is borrowed. Without a stop it has no size.
+12. All open positions together risk at most the total, 5%. A new one gets what is left. This holds for signals: a backtest
+    looks at one instrument.
 
 ## Layers
 
@@ -72,5 +80,5 @@ Strategies written in code can't be exported yet.
 
 Any strategy, code included, can be exported as a Pine Script strategy for TradingView's strategy tester. It places simulated
 orders there and no real ones. Claude converts what decides the position. Everything else is fixed, in `strategy.pine`: orders fill
-at the next open, and averages start as they do here. What Claude wrote is refused if it orders, alerts, reads other data or
+at the next open, positions are sized by their stops, and averages start as they do here. What Claude wrote is refused if it orders, alerts, reads other data or
 changes what is fixed, but only TradingView can tell whether it compiles, and only the user whether it trades the same.

@@ -16,6 +16,8 @@ pub const LONGEST_CODE: usize = 50_000;
 pub struct Run {
     /// The position to hold, decided at each candle's close.
     pub stances: Vec<Stance>,
+    /// The stop it named at each close.
+    pub stops: Vec<Option<f64>>,
     /// What it looked at or plotted, on the scale of the price.
     pub lines: Vec<Line>,
     /// The candles needed before all it looked at was there.
@@ -240,10 +242,19 @@ pub fn written(rules: &Rules) -> String {
             continue;
         }
         let when = if longs && shorts { format!("{this} && !{that}") } else { this.to_owned() };
+        let stop = format!("stop_at(close * (1.0 {} {:?} / 100.0));", if side == "LONG" { "-" } else { "+" }, rules.stop_pct);
         if rules.day_trade {
             line(&format!("    if {when} && hold != {side} {{"));
             line(&format!("        hold = {side};"));
+            if rules.stop_pct > 0.0 {
+                line(&format!("        {stop}"));
+            }
             line("        this.traded = true;");
+            line("    }");
+        } else if rules.stop_pct > 0.0 {
+            line(&format!("    if {when} {{"));
+            line(&format!("        hold = {side};"));
+            line(&format!("        {stop}"));
             line("    }");
         } else {
             line(&format!("    if {when} {{ hold = {side}; }}"));

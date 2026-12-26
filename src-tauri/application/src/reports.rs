@@ -61,9 +61,11 @@ impl Desk {
                         let plan = settings.plan(instrument);
                         // Code that fails says so on the chart.
                         let run = self.run_code(plan, instrument, &series, settings.timeframe);
-                        run.and_then(|run| Ok(Proposal::from_rule(&series, plan.after(run.as_ref()), instrument, settings.timeframe)?))
-                            .ok()
-                            .map(|p| p.decide(None, news))
+                        run.and_then(|run| {
+                            Ok(Proposal::from_rule(&series, plan.after(run.as_ref()), instrument, settings.timeframe, &settings.sizing)?)
+                        })
+                        .ok()
+                        .map(|p| p.decide(None, news))
                     }
                 };
                 row.action = signal.as_ref().map(|s| s.action);
@@ -114,9 +116,9 @@ impl Desk {
             }
             let calendar = self.current_calendar(&settings).0;
             let news = self.blackout(&settings, instrument, calendar.as_ref()).map(|b| b.reason);
-            Proposal::from_rule(&series, plan, instrument, timeframe).ok().map(|p| p.decide(None, news))
+            Proposal::from_rule(&series, plan, instrument, timeframe, &settings.sizing).ok().map(|p| p.decide(None, news))
         });
-        let report = backtest::run(&series, plan, instrument, timeframe, plan.warm_up());
+        let report = backtest::run(&series, plan, instrument, timeframe, plan.warm_up(), &settings.sizing);
         Ok(ChartView {
             symbol: symbol.to_string(),
             timeframe: timeframe.name(),
@@ -132,6 +134,7 @@ impl Desk {
             marks,
             signal,
             backtest: report.stats,
+            without_stop: report.without_stop,
             sample: settings.sample_data,
         })
     }
@@ -157,11 +160,12 @@ impl Desk {
             return Err(DomainError::NotEnoughCandles { needed: warm_up + 1, have: series.len() }.into());
         }
         let from = last.map_or(warm_up, |n| series.len().saturating_sub(n).max(warm_up));
-        let report = backtest::run(&series, plan, instrument, timeframe, from);
+        let report = backtest::run(&series, plan, instrument, timeframe, from, &settings.sizing);
         Ok(BacktestView {
             strategy: plan.name().to_owned(),
             rule: plan.sentences(instrument.can_short()),
             caveat: plan.caveat(&series),
+            sizing: settings.sizing,
             report,
         })
     }
@@ -231,10 +235,12 @@ mod tests {
     #[test]
     fn a_backtest_can_be_limited_to_the_latest_candles() {
         let (desk, _) = desk(World::sample());
-        let all = desk.backtest(&symbol(), Timeframe::D1, None, Tested::Followed).unwrap();
-        let some = desk.backtest(&symbol(), Timeframe::D1, Some(100), Tested::Followed).unwrap();
-        assert!(all.report.stats.bars > some.report.stats.bars);
-        assert_eq!(some.report.stats.bars, 100);
+        let preset = signaldesk_domain::rules::presets().into_iter().find(|p| p.stop_pct > 0.0 && !p.day_trade).unwrap();
+        let tested = |last| desk.backtest(&symbol(), Timeframe::D1, last, Tested::Own(&preset)).unwrap();
+        let (all, some) = (tested(None), tested(Some(100)));
+        let bars = |view: &BacktestView| view.report.stats.as_ref().unwrap().bars;
+        assert!(bars(&all) > bars(&some));
+        assert_eq!(bars(&some), 100);
     }
 
     #[test]

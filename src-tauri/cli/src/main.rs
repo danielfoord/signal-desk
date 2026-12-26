@@ -101,7 +101,10 @@ fn run(desk: &Desk, command: Command) -> Result<ExitCode, AppError> {
             for i in &settings.instruments {
                 match desk.backtest(&i.symbol, settings.timeframe, None, Tested::Followed) {
                     Ok(r) => {
-                        let s = r.report.stats;
+                        let Some(s) = r.report.stats else {
+                            println!("{:<9} no figures: {} positions without a stop", i.symbol.to_string(), r.report.without_stop);
+                            continue;
+                        };
                         println!(
                             "{:<9} {:>6} {:>9.1} {:>9.1} {:>8.1} {:>7.2} {:>7} {:>6.0}",
                             i.symbol.to_string(),

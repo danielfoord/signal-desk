@@ -2,7 +2,7 @@
 
 use crate::{mql5, pine};
 use signaldesk_application::{PortError, ports::Exporter};
-use signaldesk_domain::rules::Rules;
+use signaldesk_domain::{rules::Rules, sizing::Sizing};
 use std::{
     fs,
     io::{ErrorKind, Write},
@@ -47,8 +47,8 @@ impl Exporter for Exports {
         pine::check(decision)
     }
 
-    fn pine(&self, rules: &Rules, decision: &str) -> Result<PathBuf, PortError> {
-        self.write(rules, "pine", &pine::script(rules, decision))
+    fn pine(&self, rules: &Rules, decision: &str, sizing: &Sizing) -> Result<PathBuf, PortError> {
+        self.write(rules, "pine", &pine::script(rules, decision, sizing))
     }
 }
 
@@ -67,7 +67,7 @@ mod tests {
         let text = fs::read_to_string(folder.join("___Dips__STOP_.mq5")).unwrap();
         assert!(text.contains("sd_rules(") && text.contains("2.5") && text.contains("// ../Dips {STOP}\n"));
         assert!(!text.contains("{LIBRARY}") && !text.contains("OrderSend"));
-        let pine = exporter.pine(&rules, "target := LONG").unwrap();
+        let pine = exporter.pine(&rules, "target := LONG", &Sizing::default()).unwrap();
         assert_eq!(pine, folder.join("___Dips__STOP_.pine"));
         assert!(fs::read_to_string(pine).unwrap().contains("\ntarget := LONG\n"));
     }

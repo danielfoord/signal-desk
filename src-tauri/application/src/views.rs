@@ -7,6 +7,7 @@ use signaldesk_domain::{
     market::{AssetClass, Candle},
     scorecard::Scorecard,
     signal::{Action, Signal},
+    sizing::Sizing,
     strategy::Line,
 };
 
@@ -52,7 +53,9 @@ pub struct ChartView {
     pub marks: Vec<Mark>,
     /// The latest signal: from the journal if it is there, else the rule's alone.
     pub signal: Option<Signal>,
-    pub backtest: Stats,
+    /// None if a position had no stop.
+    pub backtest: Option<Stats>,
+    pub without_stop: usize,
     pub sample: bool,
 }
 
@@ -63,6 +66,8 @@ pub struct BacktestView {
     pub rule: Vec<String>,
     /// What to know about its figures on these candles.
     pub caveat: Option<&'static str>,
+    /// The limits it was run with.
+    pub sizing: Sizing,
     #[serde(flatten)]
     pub report: Report,
 }

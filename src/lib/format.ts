@@ -61,3 +61,9 @@ export function sparkline(values: number[], width: number, height: number): stri
 
 /** Whether a strategy needs candles of at most half an hour. */
 export const withinTheDay = (rules: Rules | null) => !!rules && (rules.day_trade || !!rules.pullback || /\b(session_|new_session|new_day|opening_)/.test(rules.code ?? ""));
+
+/** Whether a signal opens a position, and nothing held that back. */
+export const opens = (s: Signal) => s.stance !== s.previous && s.stance !== "flat" && !s.vetoed && !s.held_for;
+
+/** Why a backtest has no figures. */
+export const unstopped = (count: number) => `${count === 1 ? "1 position has" : `${count} positions have`} no stop, so nothing limits what they could lose`;

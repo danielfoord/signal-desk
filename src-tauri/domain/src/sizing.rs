@@ -1,0 +1,125 @@
+//! How big a position may be: so that a trade which goes wrong costs a small, known part of the account.
+
+use crate::{DomainError, strategy::Stance};
+use serde::{Deserialize, Serialize};
+
+/// The user's limits, all in percent of the account.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Sizing {
+    /// What one trade may lose at its stop.
+    pub risk_pct: f64,
+    /// The largest single position. Nothing is borrowed.
+    pub most_pct: f64,
+    /// What all open positions together may lose at their stops.
+    pub total_pct: f64,
+}
+
+impl Default for Sizing {
+    fn default() -> Self {
+        Self { risk_pct: 1.0, most_pct: 20.0, total_pct: 5.0 }
+    }
+}
+
+/// The size of one position, in percent of the account.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Size {
+    pub stop: f64,
+    pub position_pct: f64,
+    /// Lost at the stop, before costs. A price that jumps past the stop loses more.
+    pub risk_pct: f64,
+}
+
+impl Sizing {
+    pub fn validate(&self) -> Result<(), DomainError> {
+        let fail = |why: &str| Err(DomainError::InvalidSettings(why.into()));
+        if !(0.01..=10.0).contains(&self.risk_pct) {
+            return fail("the risk of a trade runs from 0.01% to 10% of the account");
+        }
+        if !(0.1..=100.0).contains(&self.most_pct) {
+            return fail("the largest position runs from 0.1% to 100% of the account");
+        }
+        if !(self.risk_pct..=100.0).contains(&self.total_pct) {
+            return fail("the risk of all positions is at least that of one trade, and at most 100%");
+        }
+        Ok(())
+    }
+
+    /// None without a stop on the losing side of the price: then nothing limits the loss.
+    pub fn size(&self, side: Stance, price: f64, stop: Option<f64>) -> Option<Size> {
+        let stop = stop?;
+        let distance = side.sign() * (price - stop) / price;
+        if !(distance > 0.0 && distance.is_finite()) {
+            return None;
+        }
+        let position_pct = (self.risk_pct / distance).min(self.most_pct);
+        Some(Size { stop, position_pct, risk_pct: position_pct * distance })
+    }
+}
+
+impl Size {
+    /// Made smaller where less risk than this is left, down to nothing.
+    pub fn within(self, left_pct: f64) -> Self {
+        let part = (left_pct.max(0.0) / self.risk_pct).min(1.0);
+        // What rounding leaves over is no room.
+        let part = if part < 1e-6 { 0.0 } else { part };
+        Self { position_pct: self.position_pct * part, risk_pct: self.risk_pct * part, ..self }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn near(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn a_wider_stop_makes_a_smaller_position() {
+        let limits = Sizing::default();
+        let wide = limits.size(Stance::Long, 100.0, Some(90.0)).unwrap();
+        assert!(near(wide.position_pct, 10.0) && near(wide.risk_pct, 1.0), "{wide:?}");
+        // A tight one meets the cap long before the risk is used, and nothing is borrowed.
+        let tight = limits.size(Stance::Short, 3636.0, Some(3636.05)).unwrap();
+        assert!(near(tight.position_pct, 20.0) && tight.risk_pct < 0.001, "{tight:?}");
+    }
+
+    #[test]
+    fn without_a_stop_that_limits_the_loss_there_is_no_size() {
+        for (side, stop) in [
+            (Stance::Long, None),
+            (Stance::Long, Some(100.0)),
+            (Stance::Long, Some(101.0)),
+            (Stance::Short, Some(99.0)),
+            (Stance::Flat, Some(90.0)),
+            (Stance::Long, Some(f64::NAN)),
+        ] {
+            assert_eq!(Sizing::default().size(side, 100.0, stop), None, "{side:?} {stop:?}");
+        }
+    }
+
+    #[test]
+    fn a_position_shrinks_to_the_risk_that_is_left() {
+        let size = Sizing::default().size(Stance::Long, 100.0, Some(90.0)).unwrap();
+        assert_eq!(size.within(4.0), size);
+        let half = size.within(0.5);
+        assert!(near(half.position_pct, 5.0) && near(half.risk_pct, 0.5));
+        assert_eq!((size.within(-1.0).position_pct, size.within(1e-12).risk_pct), (0.0, 0.0));
+    }
+
+    #[test]
+    fn limits_that_limit_nothing_are_refused() {
+        let good = Sizing::default();
+        assert!(good.validate().is_ok());
+        for bad in [
+            Sizing { risk_pct: 0.0, ..good },
+            Sizing { risk_pct: 11.0, total_pct: 50.0, ..good },
+            Sizing { most_pct: 101.0, ..good },
+            Sizing { total_pct: 0.5, ..good },
+            Sizing { risk_pct: f64::NAN, ..good },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+    }
+}

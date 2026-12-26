@@ -71,6 +71,8 @@ the same at every candle's close. Below are the reference of SignalDesk's code, 
 fixed script that your code is put in, at {DECISION}. Give only what goes there. Rules:\n\
 - Set the position to hold with `target := LONG`, `FLAT` or `SHORT`. It starts as FLAT on every candle. Never place orders or alerts, \
 never use request.*, and never declare or set anything else that the fixed script declares: it handles orders, fills and shorts that aren't allowed.\n\
+- stop_at(price) becomes `stop := price`, on the candle that opens the position. `stop` is declared, and is missing on every candle until set. \
+If the code never calls stop_at, never set it and never invent one: say in notes which positions will not be traded for want of a stop.\n\
 - position, entry, entry_close, bars_held and can_short are there and mean the same.\n\
 - Use sd_ema and sd_rsi, not ta.ema and ta.rsi. sma(n) is ta.sma(close, n). highest_high(n) is ta.highest(high, n)[1] and lowest_low(n) is \
 ta.lowest(low, n)[1], as they leave this candle out. bollinger_upper(n, w) is ta.sma(close, n) + w * ta.stdev(close, n). Write the others, \
@@ -490,7 +492,7 @@ mod tests {
             rsi: None,
             atr_14: None,
             last_candles: vec![],
-            backtest_recent: Default::default(),
+            backtest_recent: None,
             news: None,
             blackout: None,
         }

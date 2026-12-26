@@ -14,6 +14,7 @@ use signaldesk_domain::{
     market::{Instrument, Series, Timeframe},
     settings::Settings,
     signal::{Action, Proposal, Signal},
+    sizing::Sizing,
     strategy::{Plan, Stance},
 };
 
@@ -43,12 +44,12 @@ impl RunReport {
 /// How many candles Claude gets to see.
 const SEEN_BY_CLAUDE: usize = 60;
 
-pub(crate) fn snapshot(plan: Plan, instrument: &Instrument, series: &Series, timeframe: Timeframe) -> Option<Snapshot> {
+pub(crate) fn snapshot(plan: Plan, instrument: &Instrument, series: &Series, timeframe: Timeframe, sizing: &Sizing) -> Option<Snapshot> {
     let candles = series.candles();
     let last = series.last()?;
     let i = candles.len() - 1;
     let stances = plan.stances(series, timeframe, instrument.can_short());
-    let recent = backtest::run(series, plan, instrument, timeframe, candles.len() * 7 / 10);
+    let recent = backtest::run(series, plan, instrument, timeframe, candles.len() * 7 / 10, sizing);
     Some(Snapshot {
         symbol: instrument.symbol.to_string(),
         timeframe: timeframe.name(),
@@ -77,9 +78,15 @@ impl Desk {
         if let Some(e) = trouble {
             report.problems.push(("calendar".into(), e));
         }
+        let mut left = settings.sizing.total_pct;
         for instrument in &settings.instruments {
-            match self.analyse_one(&settings, instrument, timeframe, &journal, calendar.as_ref(), review) {
+            // One that can't be read says so below.
+            left -= self.risk_held(&settings, instrument, timeframe, &journal).unwrap_or(0.0);
+        }
+        for instrument in &settings.instruments {
+            match self.analyse_one(&settings, instrument, timeframe, &journal, calendar.as_ref(), review, left) {
                 Ok((outcome, warnings)) => {
+                    left -= outcome.signal.size.map_or(0.0, |size| size.risk_pct);
                     report.outcomes.push(outcome);
                     report.problems.extend(warnings.into_iter().map(|e| (instrument.symbol.to_string(), e)));
                 }
@@ -89,6 +96,28 @@ impl Desk {
         Ok(report)
     }
 
+    /// What the position an instrument's strategy already holds may lose at its stop, in percent of the account. One that
+    /// was held back when it should have opened isn't there.
+    fn risk_held(&self, settings: &Settings, instrument: &Instrument, timeframe: Timeframe, journal: &[Signal]) -> Result<f64, AppError> {
+        let series = self.series(settings, instrument, timeframe)?;
+        let plan = settings.plan(instrument);
+        let run = self.run_code(plan, instrument, &series, timeframe)?;
+        let plan = plan.after(run.as_ref());
+        let stances = plan.stances(&series, timeframe, instrument.can_short());
+        // Where the stance it still has began. One that changes now is another matter.
+        let Some(opened) = (1..stances.len()).rev().find(|&i| stances[i] != stances[i - 1]).filter(|&i| i + 1 < stances.len()) else {
+            return Ok(0.0);
+        };
+        let candle = series.candles()[opened];
+        let mut entries = journal.iter().filter(|s| s.symbol == instrument.symbol && s.timeframe == timeframe && s.time == candle.time);
+        if entries.any(|s| s.vetoed || s.held_for.is_some()) {
+            return Ok(0.0);
+        }
+        let stop = plan.stops(&series, timeframe, instrument.can_short())[opened];
+        Ok(settings.sizing.size(stances[opened], candle.close, stop).map_or(0.0, |size| size.risk_pct))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn analyse_one(
         &self,
         settings: &Settings,
@@ -97,12 +126,13 @@ impl Desk {
         journal: &[Signal],
         calendar: Option<&Calendar>,
         review: bool,
+        risk_left: f64,
     ) -> Result<(Outcome, Vec<AppError>), AppError> {
         let series = self.series(settings, instrument, timeframe)?;
         let plan = settings.plan(instrument);
         let run = self.run_code(plan, instrument, &series, timeframe)?;
         let plan = plan.after(run.as_ref());
-        let proposal = Proposal::from_rule(&series, plan, instrument, timeframe)?;
+        let proposal = Proposal::from_rule(&series, plan, instrument, timeframe, &settings.sizing)?.within(risk_left);
         let journalled = journal.iter().find(|s| s.symbol == instrument.symbol && s.timeframe == timeframe && s.time == proposal.time());
         let mut warnings = Vec::new();
         if let (Some(signal), false) = (journalled, settings.sample_data) {
@@ -115,7 +145,7 @@ impl Desk {
             return Ok((Outcome { signal, known: false, waiting: Some(waiting) }, warnings));
         }
         // A failed review journals nothing, so that the next run tries again.
-        let said = match snapshot(plan, instrument, &series, timeframe) {
+        let said = match snapshot(plan, instrument, &series, timeframe, &settings.sizing) {
             Some(mut snapshot) if review && proposal.needs_review() && blackout.is_none() => {
                 let key = self.credential()?;
                 if settings.news_in_review && !settings.sample_data {
@@ -172,6 +202,18 @@ pub fn describe(s: &Signal) -> String {
     if let Some(news) = &s.held_for {
         text += &format!(" [no new position: {news}]");
     }
+    if s.opens() {
+        text += &match s.size {
+            Some(size) if size.position_pct > 0.0 => {
+                format!(
+                    "\n  Stop {:.5}: at most {:.1}% of the account, which risks {:.2}% of it",
+                    size.stop, size.position_pct, size.risk_pct
+                )
+            }
+            Some(_) => "\n  No room: open positions already use up the total risk".into(),
+            None => "\n  No stop, so no size: nothing limits the loss".into(),
+        };
+    }
     if let Some(r) = &s.review {
         text += &format!(
             "\n  Claude: {:?}, {:?} confidence. {}\n  Invalid if: {}\n  Risks: {}",
@@ -189,7 +231,10 @@ pub fn describe(s: &Signal) -> String {
 mod tests {
     use super::*;
     use crate::fakes::{World, desk};
-    use signaldesk_domain::review::Verdict;
+    use signaldesk_domain::{
+        review::Verdict,
+        rules::{Comparison, Condition, Operand, Rules},
+    };
 
     #[test]
     fn a_new_position_is_reviewed_journalled_and_sent() {
@@ -207,6 +252,60 @@ mod tests {
         let again = desk.analyse(Timeframe::D1, true).unwrap();
         assert!(again.outcomes[0].known);
         assert_eq!((world.journal().len(), world.reviews(), world.sent().len()), (1, 1, 1));
+    }
+
+    /// Buys as the averages of the built-in rule cross.
+    fn trend(stop_pct: f64) -> Rules {
+        let [left, right] = [20, 50].map(|period| Operand::Sma { period });
+        let open_long = vec![Condition { left, is: Comparison::Above, right }];
+        let close_long = vec![Condition { left, is: Comparison::Below, right }];
+        Rules { name: "Trend".into(), open_long, close_long, stop_pct, ..Rules::default() }
+    }
+
+    #[test]
+    fn positions_share_the_total_risk() {
+        let risks = |earlier| {
+            let (desk, world) = desk(World::buying());
+            world.also_buying("MSFT", earlier);
+            let mut settings = desk.settings().unwrap();
+            settings.sizing.total_pct = 1.5;
+            settings.strategies = vec![trend(10.0)];
+            for i in &mut settings.instruments {
+                i.strategy = Some("Trend".into());
+            }
+            world.put_settings(settings);
+            let signals = desk.analyse(Timeframe::D1, false).unwrap().outcomes;
+            signals.into_iter().map(|o| o.signal.size.map(|s| (s.risk_pct * 1000.0).round() / 1000.0)).collect::<Vec<_>>()
+        };
+        // Both open now: the second gets what the first leaves.
+        assert_eq!(risks(0), [Some(1.0), Some(0.5)]);
+        // One has been held since the candle before.
+        assert_eq!(risks(1), [Some(0.5), None]);
+    }
+
+    #[test]
+    fn a_new_position_has_a_size_as_far_as_the_total_risk_allows() {
+        let stopped = trend(10.0);
+        let sized = |total_pct, rules: Rules| {
+            let (desk, world) = desk(World::buying());
+            let mut settings = desk.settings().unwrap();
+            settings.sizing.total_pct = total_pct;
+            for i in &mut settings.instruments {
+                i.strategy = Some(rules.name.clone());
+            }
+            settings.strategies = vec![rules];
+            world.put_settings(settings);
+            desk.analyse(Timeframe::D1, false).unwrap().outcomes.into_iter().find(|o| o.signal.opens()).unwrap().signal
+        };
+        let signal = sized(5.0, stopped.clone());
+        let size = signal.size.unwrap();
+        assert!((size.position_pct - 10.0).abs() < 1e-9 && (size.risk_pct - 1.0).abs() < 1e-9, "{size:?}");
+        assert!(describe(&signal).contains("at most 10.0% of the account, which risks 1.00%"));
+        let bare = sized(5.0, Rules { stop_pct: 0.0, ..stopped });
+        assert_eq!(bare.size, None);
+        assert!(describe(&bare).contains("No stop, so no size"));
+        let full = Signal { size: size.within(0.0).into(), ..signal };
+        assert!(describe(&full).contains("No room"));
     }
 
     #[test]
