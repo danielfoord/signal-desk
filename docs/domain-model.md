@@ -10,7 +10,8 @@ Claude gives its judgement and can only hold a new position back.
 | Instrument | A symbol, its class (stock, forex, commodity), what trading it costs and whether it may go short. Until the user says, stocks may not and the rest may. |
 | Candle | Open, high, low, close and volume of one bar, by its UTC opening time. |
 | Timeframe | How long a bar lasts: 1m, 5m, 15m, 30m, 1h, 4h, 1D, 1W. |
-| Series | Candles in time order, each time once. Only closed ones reach the rule. |
+| Series | Candles in time order, each time once. Only closed ones reach the rule, and none of a weekend. |
+| Weekend | From Friday to Sunday at 17:00 in New York, when forex and commodities don't trade. Some sources quote them then all the same. |
 | Strategy | What decides the stance: the built-in rule, or conditions or code of the user's own. Each instrument follows one. |
 | Code | A strategy as a script that gives the stance at each close. Every strategy can be written out as one that decides the same. |
 | Fault | What is wrong with code, and on which line. A strategy with one makes no signal. |

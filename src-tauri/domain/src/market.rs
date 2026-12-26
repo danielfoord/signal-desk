@@ -1,6 +1,9 @@
 //! Instruments, timeframes and candles.
 
-use crate::DomainError;
+use crate::{
+    DomainError,
+    portable::session::{new_york, weekday},
+};
 use chrono::{NaiveDateTime, TimeDelta};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -194,6 +197,23 @@ impl Candle {
     pub fn is_closed(&self, timeframe: Timeframe, now: NaiveDateTime) -> bool {
         self.time + timeframe.duration() <= now
     }
+
+    /// Whether forex and commodities were closed for the whole candle: from Friday 17:00 to Sunday 17:00 in New York.
+    /// A daily candle has only a date, so it goes by that. No weekly one is closed throughout.
+    fn is_of_a_weekend(&self, timeframe: Timeframe) -> bool {
+        const DAY: i32 = 24 * 60;
+        // 1970 began on a Thursday.
+        const A_FRIDAY_AT_FIVE: i32 = DAY + 17 * 60;
+        let opens = (self.time.and_utc().timestamp() / 60) as i32;
+        match timeframe {
+            Timeframe::W1 => false,
+            Timeframe::D1 => matches!(weekday(opens / DAY), 0 | 6),
+            _ => {
+                let (from, to) = (new_york(opens), new_york(opens + timeframe.duration().num_minutes() as i32));
+                (from - A_FRIDAY_AT_FIVE).rem_euclid(7 * DAY) + (to - from) <= 2 * DAY
+            }
+        }
+    }
 }
 
 /// Candles in order of time, each time only once.
@@ -210,6 +230,14 @@ impl Series {
     /// Only those that had closed by `now`.
     pub fn closed(self, timeframe: Timeframe, now: NaiveDateTime) -> Self {
         Self(self.0.into_iter().filter(|c| c.is_closed(timeframe, now)).collect())
+    }
+
+    /// Without the weekend's, when nobody can trade: some sources quote forex and commodities then too. Stocks have none.
+    pub fn without_weekends(self, timeframe: Timeframe, class: AssetClass) -> Self {
+        if class == AssetClass::Stock {
+            return self;
+        }
+        Self(self.0.into_iter().filter(|c| !c.is_of_a_weekend(timeframe)).collect())
     }
 
     pub fn candles(&self) -> &[Candle] {
@@ -271,6 +299,7 @@ pub(crate) mod fixtures {
 #[cfg(test)]
 mod tests {
     use super::{fixtures::*, *};
+    use chrono::NaiveDate;
 
     #[test]
     fn symbols_are_tidied_and_unsafe_ones_refused() {
@@ -298,6 +327,34 @@ mod tests {
         assert_eq!(s.index_of(day(1)), Some(1));
         assert_eq!(s.clone().closed(Timeframe::D1, day(2)).len(), 2);
         assert_eq!(s.closed(Timeframe::D1, day(3)).len(), 3);
+    }
+
+    #[test]
+    fn a_weekend_runs_from_friday_to_sunday_at_five_in_new_york() {
+        let at = |month, date, hour, minute| NaiveDate::from_ymd_opt(2026, month, date).unwrap().and_hms_opt(hour, minute, 0).unwrap();
+        let kept = |time, timeframe, class| {
+            let candle = Candle::new(time, 1.0, 1.0, 1.0, 1.0).unwrap();
+            !Series::new(vec![candle]).without_weekends(timeframe, class).is_empty()
+        };
+        // In winter, in summer, and over the weekends when the clocks change: 17:00 is at 22:00 or 21:00 UTC.
+        for (friday, closes, sunday, opens) in
+            [((1, 9), 22, (1, 11), 22), ((7, 10), 21, (7, 12), 21), ((3, 6), 22, (3, 8), 21), ((10, 30), 21, (11, 1), 22)]
+        {
+            for class in [AssetClass::Forex, AssetClass::Commodity] {
+                let m15 = |(month, date), hour, minute| kept(at(month, date, hour, minute), Timeframe::M15, class);
+                assert!(m15(friday, closes - 1, 45) && !m15(friday, closes, 0), "{friday:?}");
+                assert!(!m15(sunday, opens - 1, 45) && m15(sunday, opens, 0), "{sunday:?}");
+            }
+        }
+        // Four hours that the market opens or closes in have trades in them.
+        for (date, hour, stays) in [(9, 20, true), (10, 0, false), (11, 16, false), (11, 20, true)] {
+            assert_eq!(kept(at(1, date, hour, 0), Timeframe::H4, AssetClass::Forex), stays, "{date} {hour}");
+        }
+        for (date, stays) in [(9, true), (10, false), (11, false), (12, true)] {
+            assert_eq!(kept(at(1, date, 0, 0), Timeframe::D1, AssetClass::Forex), stays, "{date}");
+            assert!(kept(at(1, date, 0, 0), Timeframe::W1, AssetClass::Forex));
+            assert!(kept(at(1, date, 0, 0), Timeframe::D1, AssetClass::Stock));
+        }
     }
 
     #[test]
