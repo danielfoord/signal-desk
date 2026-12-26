@@ -32,6 +32,7 @@ Claude gives its judgement and can only hold a new position back.
 | Stop | The price at which a position is wrong. The strategy names it when the position opens, and closes the position itself. |
 | Risk | What a position loses at its stop, in percent of the account. A price that jumps past the stop loses more. |
 | Size | How much of the account a position may use: the risk divided by the distance to the stop, up to the largest position. |
+| Room | What the open positions leave for a new one: of the total risk, and of the account. |
 | Journal | Every signal made going forward. It is only added to. |
 | Scorecard | How journalled signals did, split by whether Claude agreed. |
 | Rotation | A few funds ranked once a month, of which the best are held in equal shares until the next. It is off until the user turns it on. |
@@ -61,7 +62,10 @@ Claude gives its judgement and can only hold a new position back.
 11. A position is sized so that its stop costs at most the risk of one trade, 1% of the account until the user says otherwise.
     It is never larger than the largest position, 20%, and nothing is borrowed. Without a stop it has no size.
 12. All open positions together risk at most the total, 5%, and never use more than the account. A new one gets what is
-    left. This holds for signals: a backtest looks at one instrument.
+    left, in the order of the watchlist. This holds for signals and for a backtest of several instruments in one account. One of
+    a single instrument has the account to itself.
+13. A signal comes once, when the stance changes. One that found no room isn't offered again when room frees up, and a backtest
+    of several instruments misses it too. An instrument that opens a position without a stop is left out of that backtest.
 
 ## Layers
 

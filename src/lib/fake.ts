@@ -109,6 +109,25 @@ export function fakeApi(now = Date.now()): Api {
     worst_loss_pct: 1.2,
     largest_position_pct: 12.5,
   };
+  const tested = (symbols: string[]) => ({
+    sizing: structuredClone(settings.sizing),
+    stats,
+    without_stop: 0,
+    trades: symbols.map((symbol) => ({
+      symbol,
+      side: "long" as const,
+      entry_time: candles[60]!.time,
+      entry_price: candles[60]!.close,
+      exit_time: candles[90]!.time,
+      exit_price: candles[90]!.close,
+      bars: 30,
+      return_pct: 3.2,
+      size: { stop: candles[60]!.close * 0.92, position_pct: 12.5, risk_pct: 1 },
+      account_pct: 0.4,
+      open: false,
+    })),
+    curve: candles.slice(50).map((c, i) => ({ time: c.time, strategy_pct: (i * 0.08) * 0.18, buy_hold_pct: i * 0.05, drawdown_pct: (i % 9) / 3 })),
+  });
   const event = (title: string, currency: string, impact: T.Impact, inHours: number): T.Window => {
     const at = now + inHours * 3_600_000;
     return {
@@ -170,29 +189,21 @@ export function fakeApi(now = Date.now()): Api {
       without_stop: 0,
       sample: true,
     }),
-    backtest: async (_symbol, _timeframe, _last, rules) => ({
-      strategy: rules?.name ?? BUILT_IN,
-      rule: described(rules?.name ?? BUILT_IN),
-      caveat: null,
-      sizing: structuredClone(settings.sizing),
-      stats,
-      without_stop: 0,
-      trades: [
-        {
-          side: "long",
-          entry_time: candles[60]!.time,
-          entry_price: candles[60]!.close,
-          exit_time: candles[90]!.time,
-          exit_price: candles[90]!.close,
-          bars: 30,
-          return_pct: 3.2,
-          size: { stop: candles[60]!.close * 0.92, position_pct: 12.5, risk_pct: 1 },
-          account_pct: 0.4,
-          open: false,
-        },
-      ],
-      curve: candles.slice(50).map((c, i) => ({ time: c.time, strategy_pct: (i * 0.08) * 0.18, buy_hold_pct: i * 0.05, drawdown_pct: (i % 9) / 3 })),
-    }),
+    backtest: async (symbol, _timeframe, _last, rules) => ({ strategy: rules?.name ?? BUILT_IN, rule: described(rules?.name ?? BUILT_IN), caveat: null, ...tested([symbol]) }),
+    backtestTogether: async (group, _last, rules) => {
+      const symbols = group === "rotation" ? settings.rotation.symbols : settings.instruments.map((i) => i.symbol);
+      const [out, ...inside] = [...symbols].reverse();
+      const own = rules === "followed";
+      const name = own ? null : (rules?.name ?? BUILT_IN);
+      return {
+        strategy: name,
+        rule: name ? described(name) : [],
+        ...tested(inside.reverse()),
+        members: inside.map((symbol, i) => ({ symbol, strategy: name ?? followed(symbol), from: candles[50]!.time, trades: 1, no_room: i * 3, without_stop: 0, account_pct: 0.4 - i * 0.3 })),
+        left_out: [{ symbol: out!, why: "no candles yet" }],
+        in_use_pct: 41,
+      };
+    },
     presets: async () => [structuredClone(breakout), structuredClone(glow)],
     strategyCode: async (rules) => ({ ...noConditions, name: rules?.name ?? BUILT_IN, session: rules?.session ?? "new_york", code: rules?.code ?? sampleCode(rules) }),
     checkStrategy: async ({ code = "" }) => {

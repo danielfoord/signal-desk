@@ -18,6 +18,8 @@ export const tauriApi: Api = {
   watchlist: () => invoke("watchlist"),
   chart: (symbol, timeframe) => invoke("chart", { symbol, timeframe }),
   backtest: (symbol, timeframe, last, rules) => invoke("backtest", { symbol, timeframe, last, rules }),
+  backtestTogether: (group, last, rules) =>
+    invoke("backtest_together", { group, last, followed: rules === "followed", rules: rules === "followed" ? null : rules }),
   presets: () => invoke("presets"),
   strategyCode: (rules) => invoke("strategy_code", { rules }),
   checkStrategy: (rules) => invoke("check_strategy", { rules }),

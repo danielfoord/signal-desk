@@ -82,7 +82,7 @@ fn changes(before: &[Symbol], now: &[Symbol]) -> Vec<Change> {
 }
 
 impl Desk {
-    fn fund(symbol: &Symbol, cost_bps: f64) -> Instrument {
+    pub(crate) fn fund(symbol: &Symbol, cost_bps: f64) -> Instrument {
         let costs = Costs { cost_bps, financing_bps: 0.0 };
         Instrument { symbol: symbol.clone(), class: AssetClass::Stock, strategy: None, short: None, costs }
     }
@@ -90,15 +90,18 @@ impl Desk {
     /// The candles of the funds, and of those the record needs.
     fn members(&self, settings: &Settings, entries: &[Entry], now: NaiveDateTime) -> Result<Members, AppError> {
         let symbols: BTreeSet<&Symbol> = settings.rotation.symbols.iter().chain(entries.iter().flat_map(|e| &e.held)).collect();
-        let load = |symbol: &Symbol| -> Result<Series, PortError> {
-            if settings.sample_data {
-                Ok(self.sample.series(symbol, Timeframe::D1, HISTORY, now))
-            } else {
-                self.rotation_candles.load(symbol, Timeframe::D1)
-            }
-        };
-        let members = symbols.into_iter().map(|s| Ok((s.clone(), load(s)?.closed(Timeframe::D1, now))));
+        let members = symbols.into_iter().map(|s| Ok((s.clone(), self.fund_candles(settings, s, now)?)));
         Ok(members.collect::<Result<_, PortError>>()?)
+    }
+
+    /// The daily candles of a fund that have closed. There may be none yet.
+    pub(crate) fn fund_candles(&self, settings: &Settings, symbol: &Symbol, now: NaiveDateTime) -> Result<Series, PortError> {
+        let series = if settings.sample_data {
+            self.sample.series(symbol, Timeframe::D1, HISTORY, now)
+        } else {
+            self.rotation_candles.load(symbol, Timeframe::D1)?
+        };
+        Ok(series.closed(Timeframe::D1, now))
     }
 
     pub fn rotation(&self) -> Result<RotationView, AppError> {

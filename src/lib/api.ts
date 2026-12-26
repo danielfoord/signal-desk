@@ -16,6 +16,8 @@ export interface Api {
   chart(symbol: string, timeframe: T.Timeframe): Promise<T.ChartView>;
   /** `rules` is the strategy to test; without one it is the built-in rule. Candles it lacks are downloaded. */
   backtest(symbol: string, timeframe: T.Timeframe, last: number | null, rules: T.Rules | null): Promise<T.Backtest>;
+  /** Several instruments in one account. "followed" tests each with its own strategy; null is the built-in rule for all. */
+  backtestTogether(group: T.Group, last: number | null, rules: T.Rules | "followed" | null): Promise<T.Together>;
   /** Ready-made strategies to start from. */
   presets(): Promise<T.Rules[]>;
   /** The same strategy written out as code. Without one it is the built-in rule. */

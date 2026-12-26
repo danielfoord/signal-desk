@@ -182,6 +182,46 @@ describe("the window", () => {
     expect(screen.queryByText("Account return")).toBeNull();
   });
 
+  it("backtests the watchlist and the rotation's funds in one account", async () => {
+    const api = fakeApi();
+    const together = vi.spyOn(api, "backtestTogether");
+    await open(api);
+    await click("Backtest");
+    await screen.findByText(/AAPL 1D · 110 bars/);
+    const choose = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
+    await choose("Instrument", "*watchlist");
+    expect(await screen.findByText(/Whole watchlist 1D · 110 bars/)).toBeTruthy();
+    expect(together).toHaveBeenLastCalledWith({ watchlist: "1day" }, null, "followed");
+    const members = screen.getByRole("table", { name: "In the account" });
+    expect(members.textContent).toMatch(/AAPL.*EUR\/USD/);
+    expect(screen.getByText(/Account adds up the trades/)).toBeTruthy();
+    expect(screen.getByText("XAU/USD left out:").parentElement!.textContent).toContain("no candles yet");
+    expect(screen.getByText(/3 signals found the account full/)).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Trades" }).textContent).toContain("EUR/USD");
+    // One strategy for all of them.
+    await choose("Strategy", "30-minute opening range breakout");
+    await screen.findByText(/Whole watchlist 15m/);
+    expect(together).toHaveBeenLastCalledWith({ watchlist: "15min" }, null, expect.objectContaining({ name: "30-minute opening range breakout" }));
+    // The funds have daily candles only, and nothing of their own to follow.
+    await choose("Instrument", "*rotation");
+    await screen.findByText(/Rotation’s funds 1D/);
+    expect(together).toHaveBeenLastCalledWith("rotation", null, expect.objectContaining({ name: "30-minute opening range breakout" }));
+    expect(screen.getByLabelText<HTMLSelectElement>("Timeframe").disabled).toBe(true);
+    expect(screen.queryByRole("option", { name: "What each one follows" })).toBeNull();
+  });
+
+  it("says why nothing could take part in the account", async () => {
+    const api = fakeApi();
+    const { backtestTogether } = api;
+    const left_out = [{ symbol: "AAPL", why: "Mine opens positions without a stop, so they have no size" }];
+    api.backtestTogether = async (...of) => ({ ...(await backtestTogether(...of)), stats: null, members: [], trades: [], curve: [], left_out });
+    await open(api);
+    await click("Backtest");
+    await fireEvent.change(await screen.findByLabelText("Instrument"), { target: { value: "*watchlist" } });
+    expect((await screen.findByText("No account figures.")).parentElement!.textContent).toContain("No instrument could take part");
+    expect(screen.getByText("AAPL left out:").parentElement!.textContent).toContain("without a stop");
+  });
+
   it("says how far a sign-in is", async () => {
     const api = fakeApi();
     let step: Parameters<typeof api.signIn>[0] = () => {};

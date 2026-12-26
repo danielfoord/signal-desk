@@ -1,13 +1,16 @@
 //! Reading only: the watchlist, a chart, a backtest and the scorecard.
 
-use crate::{AppError, BacktestView, ChartView, Desk, JournalRow, Mark, ScorecardView, WatchRow};
+use crate::{AppError, BacktestView, ChartView, Desk, JournalRow, LeftOut, Mark, MemberView, ScorecardView, TogetherView, WatchRow};
+use serde::Deserialize;
 use signaldesk_domain::{
-    DomainError, backtest,
+    DomainError,
+    backtest::{self, Member},
     code::Run,
     indicators,
-    market::{Series, Symbol, Timeframe},
+    market::{Instrument, Series, Symbol, Timeframe},
     rules::Rules,
     scorecard,
+    settings::Settings,
     signal::{Action, Proposal},
     strategy::{Line, Plan, Stance},
 };
@@ -24,6 +27,28 @@ pub enum Tested<'a> {
     Followed,
     BuiltIn,
     Own(&'a Rules),
+}
+
+/// Which instruments share the account in a backtest.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Group {
+    Watchlist(Timeframe),
+    /// The rotation's funds, on their daily candles and with its costs.
+    Rotation,
+}
+
+/// What a backtest of one instrument needs.
+struct Prepared<'a> {
+    plan: Plan<'a>,
+    series: Series,
+    run: Option<Run>,
+}
+
+impl Prepared<'_> {
+    fn plan(&self) -> Plan<'_> {
+        self.plan.after(self.run.as_ref())
+    }
 }
 
 impl Desk {
@@ -143,6 +168,29 @@ impl Desk {
     pub fn backtest(&self, symbol: &Symbol, timeframe: Timeframe, last: Option<usize>, tested: Tested) -> Result<BacktestView, AppError> {
         let settings = self.settings()?;
         let instrument = settings.instrument(symbol)?;
+        let candles = || self.series_or_download(&settings, instrument, timeframe);
+        let ready = self.prepare(&settings, instrument, timeframe, tested, candles)?;
+        let (plan, series) = (ready.plan(), &ready.series);
+        let warm_up = plan.warm_up();
+        let from = last.map_or(warm_up, |n| series.len().saturating_sub(n).max(warm_up));
+        let report = backtest::run(series, plan, instrument, timeframe, from, &settings.sizing);
+        Ok(BacktestView {
+            strategy: plan.name().to_owned(),
+            rule: plan.sentences(instrument.can_short()),
+            caveat: plan.caveat(series),
+            sizing: settings.sizing,
+            report,
+        })
+    }
+
+    fn prepare<'a>(
+        &self,
+        settings: &'a Settings,
+        instrument: &Instrument,
+        timeframe: Timeframe,
+        tested: Tested<'a>,
+        candles: impl FnOnce() -> Result<Series, AppError>,
+    ) -> Result<Prepared<'a>, AppError> {
         let plan = match tested {
             Tested::Followed => settings.plan(instrument),
             Tested::BuiltIn => Plan::from(&settings.strategy),
@@ -152,21 +200,69 @@ impl Desk {
             }
         };
         plan.fits(timeframe, instrument.class)?;
-        let series = self.series_or_download(&settings, instrument, timeframe)?;
+        let series = candles()?;
         let run = self.run_code(plan, instrument, &series, timeframe)?;
-        let plan = plan.after(run.as_ref());
-        let warm_up = plan.warm_up();
-        if series.len() <= warm_up {
-            return Err(DomainError::NotEnoughCandles { needed: warm_up + 1, have: series.len() }.into());
+        let ready = Prepared { plan, series, run };
+        let (needed, have) = (ready.plan().warm_up() + 1, ready.series.len());
+        if have < needed { Err(DomainError::NotEnoughCandles { needed, have }.into()) } else { Ok(ready) }
+    }
+
+    /// Several instruments in one account. One that can't take part is left out, with the reason.
+    pub fn backtest_together(&self, group: Group, last: Option<usize>, tested: Tested) -> Result<TogetherView, AppError> {
+        let settings = self.settings()?;
+        let now = self.clock.now();
+        let (instruments, timeframe) = match group {
+            Group::Watchlist(timeframe) => (settings.instruments.clone(), timeframe),
+            Group::Rotation => {
+                let funds = settings.rotation.symbols.iter().map(|s| Self::fund(s, settings.rotation.cost_bps));
+                (funds.collect(), Timeframe::D1)
+            }
+        };
+        let (mut ready, mut left_out) = (Vec::new(), Vec::new());
+        for instrument in &instruments {
+            let candles = || match group {
+                Group::Watchlist(_) => self.series_or_download(&settings, instrument, timeframe),
+                Group::Rotation => Ok(self.fund_candles(&settings, &instrument.symbol, now)?),
+            };
+            match self.prepare(&settings, instrument, timeframe, tested, candles) {
+                Ok(one) => ready.push((instrument, one)),
+                Err(e) => left_out.push((instrument, e)),
+            }
         }
-        let from = last.map_or(warm_up, |n| series.len().saturating_sub(n).max(warm_up));
-        let report = backtest::run(&series, plan, instrument, timeframe, from, &settings.sizing);
-        Ok(BacktestView {
-            strategy: plan.name().to_owned(),
-            rule: plan.sentences(instrument.can_short()),
-            caveat: plan.caveat(&series),
+        if ready.is_empty() {
+            let nothing = || AppError::NoData("the watchlist".into());
+            return Err(left_out.into_iter().next().map_or_else(nothing, |(_, e)| e));
+        }
+        let mut left_out: Vec<LeftOut> = left_out
+            .into_iter()
+            .map(|(instrument, e)| {
+                let empty = group == Group::Rotation && matches!(e, AppError::Domain(DomainError::NotEnoughCandles { have: 0, .. }));
+                let why = if empty { "no candles yet: the Rotation screen gets them".into() } else { e.to_string() };
+                LeftOut { symbol: instrument.symbol.to_string(), why }
+            })
+            .collect();
+        let members: Vec<_> = ready.iter().map(|(instrument, one)| Member { instrument, series: &one.series, plan: one.plan() }).collect();
+        let shared = backtest::together(&members, timeframe, last, &settings.sizing);
+        let mut taking_part = Vec::new();
+        for (part, member) in shared.parts.into_iter().zip(&members) {
+            if part.without_stop > 0 {
+                let why = format!("{} opens positions without a stop, so they have no size", member.plan.name());
+                left_out.push(LeftOut { symbol: part.symbol.to_string(), why });
+            } else {
+                taking_part.push(MemberView { strategy: member.plan.name().to_owned(), part });
+            }
+        }
+        left_out.sort_by_key(|l| instruments.iter().position(|i| i.symbol.as_str() == l.symbol));
+        let one_for_all = (tested != Tested::Followed).then(|| members[0].plan);
+        let can_short = instruments.iter().any(Instrument::can_short);
+        Ok(TogetherView {
+            strategy: one_for_all.map(|plan| plan.name().to_owned()),
+            rule: one_for_all.map(|plan| plan.sentences(can_short)).unwrap_or_default(),
             sizing: settings.sizing,
-            report,
+            members: taking_part,
+            left_out,
+            in_use_pct: shared.in_use_pct,
+            report: shared.report,
         })
     }
 
@@ -241,6 +337,66 @@ mod tests {
         let bars = |view: &BacktestView| view.report.stats.as_ref().unwrap().bars;
         assert!(bars(&all) > bars(&some));
         assert_eq!(bars(&some), 100);
+    }
+
+    fn with_a_stop() -> Rules {
+        signaldesk_domain::rules::presets().into_iter().filter(|p| p.stop_pct > 0.0 && !p.day_trade).min_by_key(Rules::warm_up).unwrap()
+    }
+
+    #[test]
+    fn the_whole_watchlist_shares_one_account() {
+        let (desk, _) = desk(World::sample());
+        let rules = with_a_stop();
+        let view = desk.backtest_together(Group::Watchlist(Timeframe::D1), None, Tested::Own(&rules)).unwrap();
+        assert_eq!((view.members.len(), view.left_out.len()), (4, 0));
+        assert_eq!((view.strategy.as_deref(), view.members[0].strategy.as_str()), (Some(rules.name.as_str()), rules.name.as_str()));
+        let stats = view.report.stats.unwrap();
+        assert_eq!(stats.trades, view.members.iter().map(|m| m.part.trades).sum::<usize>());
+        assert!(stats.trades > 0 && view.in_use_pct > 0.0);
+        let some = desk.backtest_together(Group::Watchlist(Timeframe::D1), Some(100), Tested::Own(&rules)).unwrap();
+        assert_eq!(some.report.curve.len(), 100);
+    }
+
+    #[test]
+    fn each_instrument_can_follow_its_own_strategy() {
+        let (desk, _) = desk(World::sample());
+        let mut settings = desk.settings().unwrap();
+        let rules = with_a_stop();
+        settings.instruments[1].strategy = Some(rules.name.clone());
+        // This one has to be a day's trade, so it is left out before the others are.
+        let within_the_day = signaldesk_domain::rules::presets().into_iter().find(|p| p.day_trade).unwrap();
+        settings.instruments[3].strategy = Some(within_the_day.name.clone());
+        settings.strategies = vec![rules.clone(), within_the_day];
+        desk.save_settings(&settings).unwrap();
+        let view = desk.backtest_together(Group::Watchlist(Timeframe::D1), None, Tested::Followed).unwrap();
+        // The built-in rule names no stop, so the others have no size.
+        assert_eq!(view.members.iter().map(|m| m.strategy.as_str()).collect::<Vec<_>>(), [rules.name.as_str()]);
+        assert_eq!((view.strategy, view.left_out.len(), view.report.stats.is_some()), (None, 3, true));
+        assert!(view.left_out[0].why.contains("without a stop"));
+        assert_eq!(view.left_out.iter().map(|l| l.symbol.as_str()).collect::<Vec<_>>(), ["AAPL", "EUR/USD", "XAU/USD"]);
+    }
+
+    #[test]
+    fn one_without_candles_is_left_out_and_says_why() {
+        let (desk, _) = desk(World::buying());
+        let rules = with_a_stop();
+        let view = desk.backtest_together(Group::Watchlist(Timeframe::D1), None, Tested::Own(&rules)).unwrap();
+        assert_eq!((view.members.len(), view.left_out.len()), (1, 3));
+        assert_eq!(
+            (view.left_out[0].symbol.as_str(), view.left_out[0].why.as_str()),
+            ("MSFT", "no Twelve Data API key: add it in Settings")
+        );
+        // With nothing left the reason is an error.
+        let none = desk.backtest_together(Group::Rotation, None, Tested::Own(&rules));
+        assert!(matches!(none, Err(AppError::Domain(DomainError::NotEnoughCandles { have: 0, .. }))));
+    }
+
+    #[test]
+    fn the_rotations_funds_share_one_account_too() {
+        let (desk, _) = desk(World::sample());
+        let view = desk.backtest_together(Group::Rotation, None, Tested::Own(&with_a_stop())).unwrap();
+        let funds = desk.settings().unwrap().rotation.symbols;
+        assert_eq!(view.members.iter().map(|m| m.part.symbol.clone()).collect::<Vec<_>>(), funds);
     }
 
     #[test]

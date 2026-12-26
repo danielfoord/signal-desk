@@ -3,8 +3,8 @@
 use crate::App;
 use chrono::{NaiveDateTime, Utc};
 use signaldesk_application::{
-    Agenda, AppError, BacktestView, ChartView, ChatAnswer, ChatTurn, Desk, RotationUpdate, RotationView, RunReport, ScorecardView, Tested,
-    WatchRow,
+    Agenda, AppError, BacktestView, ChartView, ChatAnswer, ChatTurn, Desk, Group, RotationUpdate, RotationView, RunReport, ScorecardView,
+    Tested, TogetherView, WatchRow,
     ports::{Draft, Exported, Secret, SignInStep},
 };
 use signaldesk_domain::{
@@ -150,6 +150,22 @@ pub async fn backtest(
 ) -> Result<BacktestView, Failure> {
     let symbol = self::symbol(&symbol)?;
     work(&state, move |d| d.backtest(&symbol, timeframe, last, rules.as_ref().map_or(Tested::BuiltIn, Tested::Own))).await
+}
+
+/// `followed` tests each instrument with its own strategy. Otherwise all are tested with `rules`, or without those the built-in rule.
+#[tauri::command]
+pub async fn backtest_together(
+    state: State<'_, App>,
+    group: Group,
+    last: Option<usize>,
+    followed: bool,
+    rules: Option<Rules>,
+) -> Result<TogetherView, Failure> {
+    let job = move |d: &Desk| {
+        let tested = if followed { Tested::Followed } else { rules.as_ref().map_or(Tested::BuiltIn, Tested::Own) };
+        d.backtest_together(group, last, tested)
+    };
+    work(&state, job).await
 }
 
 /// Ready-made strategies to start from.

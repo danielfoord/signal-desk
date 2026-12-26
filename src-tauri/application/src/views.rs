@@ -3,7 +3,7 @@
 use chrono::NaiveDateTime;
 use serde::Serialize;
 use signaldesk_domain::{
-    backtest::{Report, Stats},
+    backtest::{Part, Report, Stats},
     market::{AssetClass, Candle},
     scorecard::Scorecard,
     signal::{Action, Signal},
@@ -68,6 +68,34 @@ pub struct BacktestView {
     pub caveat: Option<&'static str>,
     /// The limits it was run with.
     pub sizing: Sizing,
+    #[serde(flatten)]
+    pub report: Report,
+}
+
+/// One of several instruments in the same account.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MemberView {
+    pub strategy: String,
+    #[serde(flatten)]
+    pub part: Part,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LeftOut {
+    pub symbol: String,
+    pub why: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TogetherView {
+    /// The strategy that all of them were tested with, and what it does in words. None if each followed its own.
+    pub strategy: Option<String>,
+    pub rule: Vec<String>,
+    pub sizing: Sizing,
+    pub members: Vec<MemberView>,
+    pub left_out: Vec<LeftOut>,
+    /// How much of the account was in positions, on average.
+    pub in_use_pct: f64,
     #[serde(flatten)]
     pub report: Report,
 }
