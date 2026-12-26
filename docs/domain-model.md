@@ -67,3 +67,10 @@ Tests in both languages fail if a layer reaches the wrong way.
 A strategy can be exported as an MQL5 indicator with arrows and alerts. It places no trades. Its rules run in code that is
 translated from `domain/src/portable`, which the backtest runs too, so neither can be changed without the other.
 Strategies written in code can't be exported yet.
+
+## TradingView
+
+Any strategy, code included, can be exported as a Pine Script strategy for TradingView's strategy tester. It places simulated
+orders there and no real ones. Claude converts what decides the position. Everything else is fixed, in `strategy.pine`: orders fill
+at the next open, and averages start as they do here. What Claude wrote is refused if it orders, alerts, reads other data or
+changes what is fixed, but only TradingView can tell whether it compiles, and only the user whether it trades the same.

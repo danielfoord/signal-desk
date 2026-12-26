@@ -49,6 +49,9 @@ it("tests, saves, uses and exports a ready-made strategy", async () => {
   await waitFor(async () => expect((await api.settings()).instruments.map((i) => i.strategy ?? null)).toEqual([null, null, ORB]));
   await click("Export to MQL5");
   await screen.findByText(`Written to /Downloads/${ORB}.mq5`);
+  await click("Export to Pine Script");
+  await screen.findByText(`Written to /Downloads/${ORB}.pine`);
+  expect(screen.getByRole("region", { name: "Conversion" }).textContent).toContain("Nothing was converted");
   // Under a new name it is still the same strategy, and still followed.
   await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "ORB" } });
   await click("Save strategy");
@@ -227,6 +230,8 @@ it("shows the code of a strategy, and has a copy of it edited, tested and saved"
   await screen.findByText(/110 bars · run at/);
   expect(backtest.mock.lastCall?.[3]).toMatchObject({ code: "fn candle() { LONG }", open_long: [] });
   expect(button("Export to MQL5").disabled).toBe(true);
+  await click("Export to Pine Script");
+  await screen.findByText(`Written to /Downloads/${ORB} 2.pine`);
   await click("Save strategy");
   await screen.findByText("Saved.");
   expect((await api.settings()).strategies).toMatchObject([{ name: `${ORB} 2`, code: "fn candle() { LONG }" }]);

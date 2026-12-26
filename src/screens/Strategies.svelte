@@ -19,6 +19,8 @@
   let tested = $state("");
   /** What was last done with the strategy. */
   let done = $state("");
+  /** What Claude said about the last conversion. */
+  let converted = $state("");
 
   /** Whether the code of a strategy made of conditions is looked at. */
   let reading = $state(false);
@@ -114,7 +116,7 @@ fn candle() {
     checked = false;
     desk.editing = { rules: structuredClone($state.snapshot(rules)) as T.Rules, saved: name, notes: "" };
     stats = null;
-    tested = done = "";
+    tested = done = converted = "";
     if (withinTheDay(rules) && minutesOf(timeframe) > 30) timeframe = "15min";
   }
 
@@ -164,6 +166,14 @@ fn candle() {
     desk.attempt("Exporting", async () => {
       done = "";
       done = `Written to ${await desk.api.exportMql5(rulesNow())}`;
+    });
+
+  const exportPine = () =>
+    desk.attempt("Converting to Pine Script", async () => {
+      done = converted = "";
+      const made = await desk.api.exportPine(rulesNow());
+      done = `Written to ${made.path}`;
+      converted = made.notes;
     });
 </script>
 
@@ -260,11 +270,18 @@ fn candle() {
         </section>
       {/each}
       {/if}
+      {#if converted}
+        <section class="about" aria-label="Conversion">
+          <p>{converted}</p>
+          <p class="muted">Paste the file into TradingView's Pine Editor and add it to a chart. SignalDesk can't run Pine Script, so compare the trades there with a backtest here.</p>
+        </section>
+      {/if}
       <div class="actions">
         {#if editing.saved}<button type="button" class="quiet" disabled={busy} onclick={() => desk.deleteStrategy(editing.saved)}>Delete</button>{/if}
         <span class="done" role="status">{done}</span>
         {#if coded}<span class="muted">Strategies in code can't go to MQL5 yet.</span>{/if}
         <button type="button" disabled={busy || coded} onclick={exportIt}>Export to MQL5</button>
+        <button type="button" disabled={busy} title="Claude converts it for TradingView. It costs API credit" onclick={exportPine}>{desk.busy.startsWith("Converting") ? "Converting…" : "Export to Pine Script"}</button>
         <button class="primary" disabled={busy}>Save strategy</button>
       </div>
     </form>

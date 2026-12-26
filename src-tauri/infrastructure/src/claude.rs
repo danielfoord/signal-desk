@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use signaldesk_application::{
     ChatTurn, PortError,
-    ports::{Answer, Claude, Credential, Draft, DrawingRequest, Snapshot},
+    ports::{Answer, Claude, Conversion, Credential, Draft, DrawingRequest, Snapshot},
 };
 use signaldesk_domain::{
     drawing::Shape,
@@ -65,6 +65,26 @@ what in the description these rules can't express. Never promise that it makes m
 
 /// How strategies are written in code. The app shows the user the same.
 const CODE: &str = include_str!("../../../docs/strategy-code.md");
+
+const PINE: &str = "You convert trading strategies from SignalDesk's code to Pine Script v6, so that TradingView's strategy tester decides \
+the same at every candle's close. Below are the reference of SignalDesk's code, the source of its indicators and session clock, and the \
+fixed script that your code is put in, at {DECISION}. Give only what goes there. Rules:\n\
+- Set the position to hold with `target := LONG`, `FLAT` or `SHORT`. It starts as FLAT on every candle. Never place orders or alerts, \
+never use request.*, and never declare or set anything else that the fixed script declares: it handles orders, fills and shorts that aren't allowed.\n\
+- position, entry, entry_close, bars_held and can_short are there and mean the same.\n\
+- Use sd_ema and sd_rsi, not ta.ema and ta.rsi. sma(n) is ta.sma(close, n). highest_high(n) is ta.highest(high, n)[1] and lowest_low(n) is \
+ta.lowest(low, n)[1], as they leave this candle out. bollinger_upper(n, w) is ta.sma(close, n) + w * ta.stdev(close, n). Write the others, \
+and the days and sessions, after their source, holidays included, in the exchange's time zone.\n\
+- Work out everything that looks at earlier candles in the global scope on every candle, never inside if, a loop, a ternary or after \
+and/or. Functions can't set global variables, and there is no return outside them, so write the decision in the global scope as if / else if.\n\
+- What start() remembers becomes var variables, updated in the same order as in the code, also on candles where it returns early.\n\
+- A bool is never na in v6: test numbers with na(). In SignalDesk whole numbers divide to whole numbers, in v6 they don't: use int().\n\
+- Constants at the top become inputs with the same values. Keep the comments, the names where they are free, and the plots.\n\
+In notes, say in a few plain sentences what can't be the same in TradingView, or that you know of nothing. Never promise that it makes money.";
+
+/// What SignalDesk's indicators and sessions do, to the letter.
+const INDICATORS: &str = include_str!("../../domain/src/portable/indicators.rs");
+const SESSIONS: &str = include_str!("../../domain/src/portable/session.rs");
 
 pub struct Anthropic {
     base: String,
@@ -430,6 +450,25 @@ impl Claude for Anthropic {
         }
         Ok(Draft { rules, notes })
     }
+
+    fn to_pine(&self, credential: &Credential, model: &str, rules: &Rules, wrong: Option<(&str, &str)>) -> Result<Conversion, PortError> {
+        let code = rules.code.as_deref().ok_or_else(|| PortError("there is no code to convert".into()))?;
+        let mut question = format!("Convert this strategy. Its session is {}'s.\n\n{code}", rules.session.name());
+        if let Some((tried, why)) = wrong {
+            question += &format!("\n\nAn earlier try was this:\n{tried}\n\nIt can't be used: {why}\nPut that right.");
+        }
+        let system = format!(
+            "{PINE}\n\n{CODE}\n\n# Indicators\n\n{INDICATORS}\n\n# Sessions\n\n{SESSIONS}\n\n# The fixed script\n\n{}",
+            crate::pine::TEMPLATE
+        );
+        let schema = object(json!({"code": {"type": "string"}, "notes": {"type": "string"}}));
+        let mut body = fitting(model, &system, json!([{"role": "user", "content": question}]), schema);
+        // Long code takes a while to write, thinking included.
+        body["max_tokens"] = 32_000.into();
+        body["stream"] = true.into();
+        let text = read_stream(self.post(credential, &body)?, |_| {})?;
+        serde_json::from_str(&text).map_err(|e| PortError(format!("Claude's conversion can't be read: {e}")))
+    }
 }
 
 #[cfg(test)]
@@ -557,6 +596,24 @@ mod tests {
         assert_eq!((draft.rules.validate(), draft.rules.code.as_deref()), (Ok(()), Some("fn candle() { FLAT }")));
         let asked = served.join().unwrap();
         assert!(asked.contains("{ UP }") && asked.contains("nothing called UP") && asked.contains("highest_high(n)"));
+    }
+
+    #[test]
+    fn a_strategy_is_converted_with_all_that_it_leans_on() {
+        let text = json!({"code": "target := LONG", "notes": "n"}).to_string();
+        let (base, served) = server::once(200, &streamed(&[&text], "end_turn"));
+        let key = Credential::ApiKey("sk".into());
+        let rules = Rules { name: "T".into(), code: Some("fn candle() { LONG }".into()), ..Rules::default() };
+        let made = Anthropic { base }.to_pine(&key, "m", &rules, Some(("tried it", "it never sets target"))).unwrap();
+        assert_eq!((made.code.as_str(), made.notes.as_str()), ("target := LONG", "n"));
+        let asked = served.join().unwrap();
+        for part in
+            ["fn candle() { LONG }", "New York", "tried it", "never sets target", "highest_high(n)", "pub fn order_block", "sd_ema(float"]
+        {
+            assert!(asked.contains(part), "{part}");
+        }
+        let key = Credential::ApiKey("sk".into());
+        assert!(Anthropic { base: String::new() }.to_pine(&key, "m", &Rules::default(), None).is_err());
     }
 
     #[test]

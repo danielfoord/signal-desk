@@ -1,0 +1,57 @@
+//@version=6
+{ABOUT}//
+// Converted by Claude from a SignalDesk strategy: check it before relying on it. It is decided at each close and filled
+// at the next open, as in SignalDesk. Commission and slippage are 0: set them under Properties. SignalDesk leaves out
+// weekend candles of forex and commodities, so results can differ where the chart shows them.
+strategy("{NAME}", overlay = true, initial_capital = 10000, default_qty_type = strategy.percent_of_equity, default_qty_value = 100, pyramiding = 0, calc_on_every_tick = false, process_orders_on_close = false, margin_long = 0, margin_short = 0)
+
+const int LONG = 1
+const int FLAT = 0
+const int SHORT = -1
+bool can_short = input.bool(true, "Can go short", tooltip = "SignalDesk leaves shorts off for stocks unless you turn them on in its Settings.")
+
+// TradingView's own EMA starts from the first close. SignalDesk's starts from a simple average.
+sd_ema(float source, simple int length) =>
+    var float average = 0.0
+    if bar_index < length
+        average += source / length
+    else
+        average += (source - average) * 2.0 / (length + 1)
+    bar_index + 1 >= length ? average : na
+
+// TradingView's own RSI is 100 where the price hasn't moved. SignalDesk's is 50.
+sd_rsi(float source, simple int length) =>
+    float step = ta.change(source)
+    float gain = ta.rma(math.max(step, 0.0), length)
+    float loss = ta.rma(math.max(-step, 0.0), length)
+    na(gain) or na(loss) ? na : gain + loss == 0.0 ? 50.0 : 100.0 * gain / (gain + loss)
+
+// The position as SignalDesk counts it: from the close that decided it, and filled at the open after that.
+var int position = FLAT
+var int decided = na
+var float entry = na
+var float entry_close = na
+if position != FLAT and bar_index == decided + 1
+    entry := open
+int bars_held = position == FLAT ? 0 : bar_index - decided
+int target = FLAT
+
+// ---- The strategy ----
+
+{DECISION}
+
+// ---- Orders ----
+
+if target == SHORT and not can_short
+    target := FLAT
+if target != position
+    decided := bar_index
+    entry := na
+    entry_close := target == FLAT ? na : close
+    if target == LONG
+        strategy.entry("Long", strategy.long)
+    else if target == SHORT
+        strategy.entry("Short", strategy.short)
+    else
+        strategy.close_all()
+position := target

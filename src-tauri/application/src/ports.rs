@@ -160,6 +160,24 @@ pub trait Claude: Send + Sync {
         current: Option<&Rules>,
         wrong: Option<(&Rules, &str)>,
     ) -> Result<Draft, PortError>;
+    /// Converts a strategy's code to the part of a Pine Script that decides. `wrong` is an earlier try and what was wrong
+    /// with it.
+    fn to_pine(&self, credential: &Credential, model: &str, rules: &Rules, wrong: Option<(&str, &str)>) -> Result<Conversion, PortError>;
+}
+
+/// The part of a script for another program that decides the position.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Conversion {
+    pub code: String,
+    /// What can't be the same there.
+    pub notes: String,
+}
+
+/// An exported strategy.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Exported {
+    pub path: PathBuf,
+    pub notes: String,
 }
 
 /// A strategy drafted from the user's words.
@@ -182,6 +200,10 @@ pub trait Scripts: Send + Sync {
 pub trait Exporter: Send + Sync {
     /// An MQL5 indicator for MetaTrader 5. Gives the file it wrote.
     fn mql5(&self, rules: &Rules) -> Result<PathBuf, PortError>;
+    /// What is wrong with a converted part, as far as can be told without TradingView.
+    fn check_pine(&self, decision: &str) -> Result<(), String>;
+    /// A Pine Script strategy for TradingView, around the part that decides. Gives the file it wrote.
+    fn pine(&self, rules: &Rules, decision: &str) -> Result<PathBuf, PortError>;
 }
 
 pub trait Webhook: Send + Sync {

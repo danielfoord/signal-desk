@@ -23,6 +23,7 @@ export const tauriApi: Api = {
   checkStrategy: (rules) => invoke("check_strategy", { rules }),
   draftStrategy: (wish, current) => invoke("draft_strategy", { wish, current }),
   exportMql5: (rules) => invoke("export_mql5", { rules }),
+  exportPine: (rules) => invoke("export_pine", { rules }),
   rotation: () => invoke("rotation"),
   updateRotation: () => invoke("update_rotation"),
   onRotationRecorded: (then) => listen("rotation-recorded", () => then()),

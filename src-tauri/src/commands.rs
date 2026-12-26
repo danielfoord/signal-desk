@@ -5,7 +5,7 @@ use chrono::{NaiveDateTime, Utc};
 use signaldesk_application::{
     Agenda, AppError, BacktestView, ChartView, ChatAnswer, ChatTurn, Desk, RotationUpdate, RotationView, RunReport, ScorecardView, Tested,
     WatchRow,
-    ports::{Draft, Secret, SignInStep},
+    ports::{Draft, Exported, Secret, SignInStep},
 };
 use signaldesk_domain::{
     code::Fault,
@@ -179,6 +179,12 @@ pub async fn draft_strategy(state: State<'_, App>, wish: String, current: Option
 #[tauri::command]
 pub async fn export_mql5(state: State<'_, App>, rules: Rules) -> Result<PathBuf, Failure> {
     work(&state, move |d| d.export_mql5(&rules)).await
+}
+
+/// Claude converts it, so it needs a sign-in.
+#[tauri::command]
+pub async fn export_pine(state: State<'_, App>, rules: Rules) -> Result<Exported, Failure> {
+    work(&state, move |d| d.export_pine(&rules)).await
 }
 
 #[tauri::command]

@@ -195,6 +195,7 @@ export function fakeApi(now = Date.now()): Api {
       notes: `Sample draft for “${wish}”. The 3% stop is made up.`,
     }),
     exportMql5: async (rules) => `/Downloads/${rules.name}.mq5`,
+    exportPine: async (rules) => ({ path: `/Downloads/${rules.name}.pine`, notes: "Sample conversion. Nothing was converted." }),
     rotation: async () => {
       const { symbols, hold } = settings.rotation;
       const held = symbols.slice(0, hold);
