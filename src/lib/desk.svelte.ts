@@ -22,9 +22,34 @@ export interface Editing {
   saved: string;
   /** What Claude said about it. */
   notes: string;
+  /** The strategy as it was before it turned into code, to go back to. */
+  conditions?: T.Rules;
+  /** Code that was left for the conditions. */
+  code?: string;
 }
 
+/** What is tried on the Backtest screen. It stays while other screens are looked at, and changes nothing else until it is saved. */
+export interface Trial {
+  /** The chart it was opened from. */
+  from: string;
+  symbol: string;
+  timeframe: T.Timeframe;
+  /** How many of the latest candles. 0 is all. */
+  last: number;
+  /** The strategy's name. Empty is the built-in rule. */
+  chosen: string;
+  terms: T.Terms;
+  /** Strategies as they were changed here, by the name they were chosen by. */
+  edited: Record<string, T.Rules>;
+}
+
+/** In place of a strategy's name: each instrument follows its own. */
+export const OWN = "*";
+/** Instruments that share one account. No symbol has a star in it. */
+export const GROUPS = { "*watchlist": "Whole watchlist", "*rotation": "Rotation’s funds" };
+
 export class Desk {
+  trial = $state<Trial | null>(null);
   editing = $state<Editing | null>(null);
   /** Strategies the app comes with. */
   presets = $state.raw<T.Rules[]>([]);
@@ -75,6 +100,42 @@ export class Desk {
   /** By its name, saved or ready-made. None is the built-in rule. */
   strategy(name: string | null): T.Rules | null {
     return [...(this.settings?.strategies ?? []), ...this.presets].find((s) => s.name === name) ?? null;
+  }
+
+  /** A name that no strategy has yet. */
+  free(name: string): string {
+    const taken = new Set([...(this.settings?.strategies ?? []), ...this.presets].map((s) => s.name));
+    const cut = name.slice(0, 50);
+    let next = cut;
+    for (let n = 2; taken.has(next); n++) next = `${cut} ${n}`;
+    return next;
+  }
+
+  /** The last trial, or a new one if another chart or strategy was chosen since. What was changed is kept either way. */
+  openTrial(): Trial {
+    const chosen = this.followed(this.symbol);
+    const from = `${this.symbol} ${this.timeframe} ${chosen}`;
+    const before = this.trial;
+    const listed = before && (before.symbol in GROUPS || this.settings?.instruments.some((i) => i.symbol === before.symbol));
+    if (!before || !listed || before.from !== from) {
+      const terms = { ...before?.terms };
+      // They belong to the instrument that was tested before.
+      delete terms.cost_bps;
+      delete terms.financing_bps;
+      this.trial = { from, symbol: this.symbol, timeframe: this.timeframe, last: before?.last ?? 0, chosen, terms, edited: before?.edited ?? {} };
+    }
+    const trial = this.trial!;
+    if (trial.chosen && trial.chosen !== OWN && !this.strategy(trial.chosen)) {
+      // It was deleted or renamed since.
+      delete trial.edited[trial.chosen];
+      trial.chosen = "";
+    }
+    return trial;
+  }
+
+  /** The name of the strategy an instrument follows. Empty is the built-in rule. */
+  followed(symbol: string): string {
+    return this.settings?.instruments.find((i) => i.symbol === symbol)?.strategy ?? "";
   }
 
   /** Reads the settings, the watchlist and the chart again. The chart stays as it is, unless the timeframe in Settings changed. */
@@ -149,6 +210,16 @@ export class Desk {
         for (const i of settings.instruments) if (i.symbol === symbol) i.strategy = strategy;
       }),
     );
+  }
+
+  /** Saves what was tried, so that signals go by it too. Whether that worked. */
+  async keep(edit: (settings: T.Settings) => void): Promise<boolean> {
+    let done = false;
+    await this.attempt("Saving", async () => {
+      await this.change(edit);
+      done = true;
+    });
+    return done;
   }
 
   /** Whether it was saved. Instruments that follow it go on doing so under a new name. */

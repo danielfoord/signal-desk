@@ -129,6 +129,24 @@ export interface Sizing {
   total_pct: number;
 }
 
+/** The money a backtest is made with. */
+export interface Funds {
+  start: number;
+  /** Paid in every month after the one it starts in. */
+  monthly: number;
+}
+
+/** What one backtest takes in place of the settings. Nothing of it is saved. */
+export interface Terms {
+  sizing?: Sizing;
+  funds?: Funds;
+  /** The numbers of the built-in rule. */
+  built_in?: Settings["strategy"];
+  /** For every instrument in the test. */
+  cost_bps?: number;
+  financing_bps?: number;
+}
+
 /** How big one position may be, in percent of the account. */
 export interface Size {
   stop: number;
@@ -147,6 +165,7 @@ export interface Settings {
   news_in_review: boolean;
   strategy: { fast: number; slow: number; rsi_period: number; rsi_max_long: number; rsi_min_short: number };
   sizing: Sizing;
+  funds: Funds;
   rotation: RotationSettings;
   strategies: Rules[];
   instruments: Instrument[];
@@ -213,6 +232,9 @@ export interface Trade {
   size: Size | null;
   /** What it did to the account. Null without a stop. */
   account_pct: number | null;
+  /** The money in it when it was opened, and what it made. Null without a stop. */
+  stake: number | null;
+  gain: number | null;
   open: boolean;
 }
 
@@ -227,6 +249,15 @@ export interface Backtest {
   without_stop: number;
   trades: Trade[];
   curve: { time: string; strategy_pct: number; buy_hold_pct: number; drawdown_pct: number }[];
+  /** The account in money, at each point of the curve. */
+  balance: Balance[];
+}
+
+export interface Balance {
+  paid_in: number;
+  value: number;
+  /** With everything paid in put into the instruments and held. */
+  hold: number;
 }
 
 /** Which instruments share the account: the watchlist's on candles of this length, or the rotation's funds on daily ones. */

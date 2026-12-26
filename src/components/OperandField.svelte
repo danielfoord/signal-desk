@@ -1,16 +1,8 @@
 <script lang="ts">
+  import { operands } from "../lib/rules";
   import type { Operand, OperandKind } from "../lib/types";
 
   let { operand = $bindable(), label }: { operand: Operand; label: string } = $props();
-  const kinds: [OperandKind, string][] = [
-    ["close", "Close"], ["open", "Open"], ["high", "High"], ["low", "Low"],
-    ["sma", "Simple average"], ["ema", "Exponential average"], ["rsi", "RSI"],
-    ["highest_high", "Highest high before"], ["lowest_low", "Lowest low before"],
-    ["opening_high", "Opening range high"], ["opening_low", "Opening range low"], ["previous_high", "Previous day's high"], ["previous_low", "Previous day's low"],
-    ["bollinger_upper", "Upper Bollinger Band"], ["bollinger_lower", "Lower Bollinger Band"], ["vwap_from_low", "VWAP from the low"], ["vwap_from_high", "VWAP from the high"],
-    ["buy_block_top", "Buy order block top"], ["buy_block_bottom", "Buy order block bottom"],
-    ["sell_block_top", "Sell order block top"], ["sell_block_bottom", "Sell order block bottom"], ["number", "Number"],
-  ];
   const opening = $derived(operand.kind.startsWith("opening"));
 
   function choose(kind: OperandKind) {
@@ -23,7 +15,7 @@
 
 <span class="operand">
   <select aria-label={label} value={operand.kind} onchange={(e) => choose(e.currentTarget.value as OperandKind)}>
-    {#each kinds as [id, name] (id)}<option value={id}>{name}</option>{/each}
+    {#each operands as [id, name] (id)}<option value={id}>{name}</option>{/each}
   </select>
   {#if operand.kind === "number"}
     <input class="mono" type="number" step="any" required aria-label="{label}: number" bind:value={operand.value} />

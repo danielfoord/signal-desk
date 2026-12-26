@@ -1,7 +1,7 @@
 //! The same use cases as the window, from a terminal. Alerts only.
 
 use clap::{Parser, Subcommand};
-use signaldesk_application::{AppError, Desk, Group, Tested, describe, describe_rotation, ports::SignInStep};
+use signaldesk_application::{AppError, Desk, Group, Terms, Tested, describe, describe_rotation, ports::SignInStep};
 use signaldesk_domain::{market::Symbol, rotation::Entry};
 use std::{path::PathBuf, process::ExitCode};
 
@@ -96,7 +96,7 @@ fn run(desk: &Desk, command: Command) -> Result<ExitCode, AppError> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Backtest { together: true } => {
-            let view = desk.backtest_together(Group::Watchlist(desk.settings()?.timeframe), None, Tested::Followed)?;
+            let view = desk.backtest_together(Group::Watchlist(desk.settings()?.timeframe), None, Tested::Followed, &Terms::default())?;
             println!("{:<9} {:>7} {:>8} {:>9}  strategy", "symbol", "trades", "no room", "account%");
             for m in &view.members {
                 println!(
@@ -129,7 +129,7 @@ fn run(desk: &Desk, command: Command) -> Result<ExitCode, AppError> {
             );
             let mut problems = Vec::new();
             for i in &settings.instruments {
-                match desk.backtest(&i.symbol, settings.timeframe, None, Tested::Followed) {
+                match desk.backtest(&i.symbol, settings.timeframe, None, Tested::Followed, &Terms::default()) {
                     Ok(r) => {
                         let Some(s) = r.report.stats else {
                             println!("{:<9} no figures: {} positions without a stop", i.symbol.to_string(), r.report.without_stop);

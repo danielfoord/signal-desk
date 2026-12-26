@@ -12,6 +12,32 @@ export const price = (value: number | null | undefined, like: number | null | un
 export const percent = (value: number | null | undefined, digits = 1): string =>
   value == null ? "–" : `${value > 0 ? "+" : ""}${value.toFixed(digits)}%`;
 
+const currency = (options: Intl.NumberFormatOptions) => new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP", ...options });
+const whole = currency({ maximumFractionDigits: 0 });
+const pence = currency({ minimumFractionDigits: 2 });
+const short = currency({ notation: "compact", maximumFractionDigits: 1 });
+
+/** In pounds, with the pence of small sums. */
+export const money = (value: number): string => (Math.abs(value) < 100 && !Number.isInteger(value) ? pence : whole).format(value);
+
+/** For an axis up to `most`, where there is little room. */
+export const roughly = (value: number, most: number): string => (most < 100_000 ? whole : short).format(value);
+
+/** With its sign. */
+export const gained = (value: number): string => (value > 0 ? `+${money(value)}` : money(value));
+
+/** How long it is from one time to another, in words. */
+export function span(from: string, to: string): string {
+  const days = Math.round((utc(to).getTime() - utc(from).getTime()) / 86_400_000);
+  const counted = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+  if (days < 60) return counted(days, "day");
+  const months = Math.round(days / 30.4375);
+  const parts = [months >= 12 ? counted(Math.floor(months / 12), "year") : "", months % 12 ? counted(months % 12, "month") : ""];
+  return parts.filter(Boolean).join(" ");
+}
+
+export const monthYear = (time: string): string => utc(time).toLocaleDateString("en-GB", { month: "short", year: "numeric" });
+
 export const day = (time: string): string => utc(time).toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
 
 export const clock = (time: string): string => utc(time).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });

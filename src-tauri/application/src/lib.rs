@@ -19,7 +19,7 @@ pub use analyse::{Outcome, RunReport, describe};
 pub use chat::{ChatAnswer, ChatTurn};
 pub use error::{AppError, PortError};
 pub use news::{Agenda, Blackout};
-pub use reports::{Group, Tested};
+pub use reports::{Group, Terms, Tested};
 pub use rotation::{Change, RotationUpdate, RotationView, describe_rotation};
 pub use views::{BacktestView, ChartView, JournalRow, LeftOut, Mark, MemberView, ScorecardView, TogetherView, WatchRow};
 

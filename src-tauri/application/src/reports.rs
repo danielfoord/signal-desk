@@ -4,7 +4,7 @@ use crate::{AppError, BacktestView, ChartView, Desk, JournalRow, LeftOut, Mark, 
 use serde::Deserialize;
 use signaldesk_domain::{
     DomainError,
-    backtest::{self, Member},
+    backtest::{self, Funds, Member},
     code::Run,
     indicators,
     market::{Instrument, Series, Symbol, Timeframe},
@@ -12,7 +12,8 @@ use signaldesk_domain::{
     scorecard,
     settings::Settings,
     signal::{Action, Proposal},
-    strategy::{Line, Plan, Stance},
+    sizing::Sizing,
+    strategy::{Line, Plan, Stance, Strategy},
 };
 use std::collections::{HashMap, hash_map::Entry};
 
@@ -36,6 +37,34 @@ pub enum Group {
     Watchlist(Timeframe),
     /// The rotation's funds, on their daily candles and with its costs.
     Rotation,
+}
+
+/// What one backtest takes in place of the settings, to try something out. Nothing is saved.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Terms {
+    pub sizing: Option<Sizing>,
+    pub funds: Option<Funds>,
+    /// The numbers of the built-in rule.
+    pub built_in: Option<Strategy>,
+    /// The costs of every instrument in the test.
+    pub cost_bps: Option<f64>,
+    pub financing_bps: Option<f64>,
+}
+
+impl Terms {
+    fn over(&self, mut settings: Settings) -> Result<Settings, DomainError> {
+        settings.sizing = self.sizing.unwrap_or(settings.sizing);
+        settings.funds = self.funds.unwrap_or(settings.funds);
+        settings.strategy = self.built_in.unwrap_or(settings.strategy);
+        settings.rotation.cost_bps = self.cost_bps.unwrap_or(settings.rotation.cost_bps);
+        for Instrument { costs, .. } in &mut settings.instruments {
+            costs.cost_bps = self.cost_bps.unwrap_or(costs.cost_bps);
+            costs.financing_bps = self.financing_bps.unwrap_or(costs.financing_bps);
+        }
+        settings.validate()?;
+        Ok(settings)
+    }
 }
 
 /// What a backtest of one instrument needs.
@@ -143,7 +172,7 @@ impl Desk {
             let news = self.blackout(&settings, instrument, calendar.as_ref()).map(|b| b.reason);
             Proposal::from_rule(&series, plan, instrument, timeframe, &settings.sizing).ok().map(|p| p.decide(None, news))
         });
-        let report = backtest::run(&series, plan, instrument, timeframe, plan.warm_up(), &settings.sizing);
+        let report = backtest::run(&series, plan, instrument, timeframe, plan.warm_up(), &settings.sizing, &settings.funds);
         Ok(ChartView {
             symbol: symbol.to_string(),
             timeframe: timeframe.name(),
@@ -165,15 +194,22 @@ impl Desk {
     }
 
     /// `last` limits it to that many of the latest candles. Candles it lacks are downloaded.
-    pub fn backtest(&self, symbol: &Symbol, timeframe: Timeframe, last: Option<usize>, tested: Tested) -> Result<BacktestView, AppError> {
-        let settings = self.settings()?;
+    pub fn backtest(
+        &self,
+        symbol: &Symbol,
+        timeframe: Timeframe,
+        last: Option<usize>,
+        tested: Tested,
+        terms: &Terms,
+    ) -> Result<BacktestView, AppError> {
+        let settings = terms.over(self.settings()?)?;
         let instrument = settings.instrument(symbol)?;
         let candles = || self.series_or_download(&settings, instrument, timeframe);
         let ready = self.prepare(&settings, instrument, timeframe, tested, candles)?;
         let (plan, series) = (ready.plan(), &ready.series);
         let warm_up = plan.warm_up();
         let from = last.map_or(warm_up, |n| series.len().saturating_sub(n).max(warm_up));
-        let report = backtest::run(series, plan, instrument, timeframe, from, &settings.sizing);
+        let report = backtest::run(series, plan, instrument, timeframe, from, &settings.sizing, &settings.funds);
         Ok(BacktestView {
             strategy: plan.name().to_owned(),
             rule: plan.sentences(instrument.can_short()),
@@ -208,13 +244,17 @@ impl Desk {
     }
 
     /// Several instruments in one account. One that can't take part is left out, with the reason.
-    pub fn backtest_together(&self, group: Group, last: Option<usize>, tested: Tested) -> Result<TogetherView, AppError> {
-        let settings = self.settings()?;
+    pub fn backtest_together(&self, group: Group, last: Option<usize>, tested: Tested, terms: &Terms) -> Result<TogetherView, AppError> {
+        let settings = terms.over(self.settings()?)?;
         let now = self.clock.now();
         let (instruments, timeframe) = match group {
             Group::Watchlist(timeframe) => (settings.instruments.clone(), timeframe),
             Group::Rotation => {
-                let funds = settings.rotation.symbols.iter().map(|s| Self::fund(s, settings.rotation.cost_bps));
+                let funds = settings.rotation.symbols.iter().map(|s| {
+                    let mut fund = Self::fund(s, settings.rotation.cost_bps);
+                    fund.costs.financing_bps = terms.financing_bps.unwrap_or(fund.costs.financing_bps);
+                    fund
+                });
                 (funds.collect(), Timeframe::D1)
             }
         };
@@ -242,7 +282,7 @@ impl Desk {
             })
             .collect();
         let members: Vec<_> = ready.iter().map(|(instrument, one)| Member { instrument, series: &one.series, plan: one.plan() }).collect();
-        let shared = backtest::together(&members, timeframe, last, &settings.sizing);
+        let shared = backtest::together(&members, timeframe, last, &settings.sizing, &settings.funds);
         let mut taking_part = Vec::new();
         for (part, member) in shared.parts.into_iter().zip(&members) {
             if part.without_stop > 0 {
@@ -332,7 +372,7 @@ mod tests {
     fn a_backtest_can_be_limited_to_the_latest_candles() {
         let (desk, _) = desk(World::sample());
         let preset = signaldesk_domain::rules::presets().into_iter().find(|p| p.stop_pct > 0.0 && !p.day_trade).unwrap();
-        let tested = |last| desk.backtest(&symbol(), Timeframe::D1, last, Tested::Own(&preset)).unwrap();
+        let tested = |last| desk.backtest(&symbol(), Timeframe::D1, last, Tested::Own(&preset), &Terms::default()).unwrap();
         let (all, some) = (tested(None), tested(Some(100)));
         let bars = |view: &BacktestView| view.report.stats.as_ref().unwrap().bars;
         assert!(bars(&all) > bars(&some));
@@ -347,13 +387,13 @@ mod tests {
     fn the_whole_watchlist_shares_one_account() {
         let (desk, _) = desk(World::sample());
         let rules = with_a_stop();
-        let view = desk.backtest_together(Group::Watchlist(Timeframe::D1), None, Tested::Own(&rules)).unwrap();
+        let view = desk.backtest_together(Group::Watchlist(Timeframe::D1), None, Tested::Own(&rules), &Terms::default()).unwrap();
         assert_eq!((view.members.len(), view.left_out.len()), (4, 0));
         assert_eq!((view.strategy.as_deref(), view.members[0].strategy.as_str()), (Some(rules.name.as_str()), rules.name.as_str()));
         let stats = view.report.stats.unwrap();
         assert_eq!(stats.trades, view.members.iter().map(|m| m.part.trades).sum::<usize>());
         assert!(stats.trades > 0 && view.in_use_pct > 0.0);
-        let some = desk.backtest_together(Group::Watchlist(Timeframe::D1), Some(100), Tested::Own(&rules)).unwrap();
+        let some = desk.backtest_together(Group::Watchlist(Timeframe::D1), Some(100), Tested::Own(&rules), &Terms::default()).unwrap();
         assert_eq!(some.report.curve.len(), 100);
     }
 
@@ -368,7 +408,7 @@ mod tests {
         settings.instruments[3].strategy = Some(within_the_day.name.clone());
         settings.strategies = vec![rules.clone(), within_the_day];
         desk.save_settings(&settings).unwrap();
-        let view = desk.backtest_together(Group::Watchlist(Timeframe::D1), None, Tested::Followed).unwrap();
+        let view = desk.backtest_together(Group::Watchlist(Timeframe::D1), None, Tested::Followed, &Terms::default()).unwrap();
         // The built-in rule names no stop, so the others have no size.
         assert_eq!(view.members.iter().map(|m| m.strategy.as_str()).collect::<Vec<_>>(), [rules.name.as_str()]);
         assert_eq!((view.strategy, view.left_out.len(), view.report.stats.is_some()), (None, 3, true));
@@ -380,23 +420,71 @@ mod tests {
     fn one_without_candles_is_left_out_and_says_why() {
         let (desk, _) = desk(World::buying());
         let rules = with_a_stop();
-        let view = desk.backtest_together(Group::Watchlist(Timeframe::D1), None, Tested::Own(&rules)).unwrap();
+        let view = desk.backtest_together(Group::Watchlist(Timeframe::D1), None, Tested::Own(&rules), &Terms::default()).unwrap();
         assert_eq!((view.members.len(), view.left_out.len()), (1, 3));
         assert_eq!(
             (view.left_out[0].symbol.as_str(), view.left_out[0].why.as_str()),
             ("MSFT", "no Twelve Data API key: add it in Settings")
         );
         // With nothing left the reason is an error.
-        let none = desk.backtest_together(Group::Rotation, None, Tested::Own(&rules));
+        let none = desk.backtest_together(Group::Rotation, None, Tested::Own(&rules), &Terms::default());
         assert!(matches!(none, Err(AppError::Domain(DomainError::NotEnoughCandles { have: 0, .. }))));
     }
 
     #[test]
     fn the_rotations_funds_share_one_account_too() {
         let (desk, _) = desk(World::sample());
-        let view = desk.backtest_together(Group::Rotation, None, Tested::Own(&with_a_stop())).unwrap();
+        let view = desk.backtest_together(Group::Rotation, None, Tested::Own(&with_a_stop()), &Terms::default()).unwrap();
         let funds = desk.settings().unwrap().rotation.symbols;
         assert_eq!(view.members.iter().map(|m| m.part.symbol.clone()).collect::<Vec<_>>(), funds);
+    }
+
+    #[test]
+    fn a_test_can_have_terms_of_its_own() {
+        let (desk, _) = desk(World::sample());
+        let (rules, before) = (with_a_stop(), desk.settings().unwrap());
+        let tested = |terms: Terms| desk.backtest(&symbol(), Timeframe::D1, None, Tested::Own(&rules), &terms).unwrap();
+        let total = |terms| tested(terms).report.stats.unwrap().total_return_pct;
+        let usual = total(Terms::default());
+        let small = Sizing { risk_pct: 0.1, most_pct: 2.0, total_pct: 0.5 };
+        let view = tested(Terms { sizing: Some(small), ..Terms::default() });
+        assert_eq!(view.sizing, small);
+        assert!(view.report.stats.unwrap().largest_position_pct <= 2.0);
+        assert!(total(Terms { cost_bps: Some(100.0), ..Terms::default() }) < usual);
+        assert!(total(Terms { financing_bps: Some(50.0), ..Terms::default() }) < usual);
+        let funds = Some(Funds { start: 500.0, monthly: 50.0 });
+        let balance = tested(Terms { funds, ..Terms::default() }).report.balance;
+        assert!(balance[0].paid_in == 500.0 && balance.last().unwrap().paid_in > 1_000.0);
+        // Nothing of it is kept.
+        assert_eq!(desk.settings().unwrap(), before);
+        assert_eq!(total(Terms::default()), usual);
+        let much = Terms { sizing: Some(Sizing { risk_pct: 50.0, ..small }), ..Terms::default() };
+        assert!(desk.backtest(&symbol(), Timeframe::D1, None, Tested::Own(&rules), &much).is_err());
+    }
+
+    #[test]
+    fn the_built_in_rule_can_be_tried_with_other_numbers() {
+        let (desk, _) = desk(World::sample());
+        let numbers = Strategy { fast: 5, slow: 30, ..Strategy::default() };
+        let tested = |terms: Terms| desk.backtest(&symbol(), Timeframe::D1, None, Tested::BuiltIn, &terms).unwrap();
+        let tried = tested(Terms { built_in: Some(numbers), ..Terms::default() });
+        assert_ne!(tried.report.trades, tested(Terms::default()).report.trades);
+        assert!(desk.strategy_code(None, Some(numbers)).unwrap().code.unwrap().contains("FAST = 5;"));
+        desk.save_settings(&Settings { strategy: numbers, ..desk.settings().unwrap() }).unwrap();
+        assert_eq!(tried.report.trades, tested(Terms::default()).report.trades);
+    }
+
+    #[test]
+    fn the_rotations_funds_take_the_terms_too() {
+        let (desk, _) = desk(World::sample());
+        let rules = with_a_stop();
+        let total = |terms: Terms| {
+            let view = desk.backtest_together(Group::Rotation, None, Tested::Own(&rules), &terms).unwrap();
+            view.report.stats.unwrap().total_return_pct
+        };
+        let usual = total(Terms::default());
+        assert!(total(Terms { cost_bps: Some(100.0), ..Terms::default() }) < usual);
+        assert!(total(Terms { financing_bps: Some(50.0), ..Terms::default() }) < usual);
     }
 
     #[test]

@@ -191,7 +191,7 @@ describe("the window", () => {
     const choose = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
     await choose("Instrument", "*watchlist");
     expect(await screen.findByText(/Whole watchlist 1D · 110 bars/)).toBeTruthy();
-    expect(together).toHaveBeenLastCalledWith({ watchlist: "1day" }, null, "followed");
+    expect(together).toHaveBeenLastCalledWith({ watchlist: "1day" }, null, "followed", {});
     const members = screen.getByRole("table", { name: "In the account" });
     expect(members.textContent).toMatch(/AAPL.*EUR\/USD/);
     expect(screen.getByText(/Account adds up the trades/)).toBeTruthy();
@@ -201,11 +201,11 @@ describe("the window", () => {
     // One strategy for all of them.
     await choose("Strategy", "30-minute opening range breakout");
     await screen.findByText(/Whole watchlist 15m/);
-    expect(together).toHaveBeenLastCalledWith({ watchlist: "15min" }, null, expect.objectContaining({ name: "30-minute opening range breakout" }));
+    expect(together).toHaveBeenLastCalledWith({ watchlist: "15min" }, null, expect.objectContaining({ name: "30-minute opening range breakout" }), {});
     // The funds have daily candles only, and nothing of their own to follow.
     await choose("Instrument", "*rotation");
     await screen.findByText(/Rotation’s funds 1D/);
-    expect(together).toHaveBeenLastCalledWith("rotation", null, expect.objectContaining({ name: "30-minute opening range breakout" }));
+    expect(together).toHaveBeenLastCalledWith("rotation", null, expect.objectContaining({ name: "30-minute opening range breakout" }), {});
     expect(screen.getByLabelText<HTMLSelectElement>("Timeframe").disabled).toBe(true);
     expect(screen.queryByRole("option", { name: "What each one follows" })).toBeNull();
   });

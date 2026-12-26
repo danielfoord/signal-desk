@@ -8,7 +8,7 @@ use crate::{
 use chrono::NaiveDateTime;
 use serde::Serialize;
 use signaldesk_domain::{
-    backtest,
+    backtest::{self, Funds},
     calendar::Calendar,
     indicators,
     market::{Instrument, Series, Timeframe},
@@ -49,7 +49,7 @@ pub(crate) fn snapshot(plan: Plan, instrument: &Instrument, series: &Series, tim
     let last = series.last()?;
     let i = candles.len() - 1;
     let stances = plan.stances(series, timeframe, instrument.can_short());
-    let recent = backtest::run(series, plan, instrument, timeframe, candles.len() * 7 / 10, sizing);
+    let recent = backtest::run(series, plan, instrument, timeframe, candles.len() * 7 / 10, sizing, &Funds::default());
     Some(Snapshot {
         symbol: instrument.symbol.to_string(),
         timeframe: timeframe.name(),

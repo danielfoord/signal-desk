@@ -15,13 +15,13 @@ export interface Api {
   watchlist(): Promise<T.WatchRow[]>;
   chart(symbol: string, timeframe: T.Timeframe): Promise<T.ChartView>;
   /** `rules` is the strategy to test; without one it is the built-in rule. Candles it lacks are downloaded. */
-  backtest(symbol: string, timeframe: T.Timeframe, last: number | null, rules: T.Rules | null): Promise<T.Backtest>;
+  backtest(symbol: string, timeframe: T.Timeframe, last: number | null, rules: T.Rules | null, terms: T.Terms): Promise<T.Backtest>;
   /** Several instruments in one account. "followed" tests each with its own strategy; null is the built-in rule for all. */
-  backtestTogether(group: T.Group, last: number | null, rules: T.Rules | "followed" | null): Promise<T.Together>;
+  backtestTogether(group: T.Group, last: number | null, rules: T.Rules | "followed" | null, terms: T.Terms): Promise<T.Together>;
   /** Ready-made strategies to start from. */
   presets(): Promise<T.Rules[]>;
-  /** The same strategy written out as code. Without one it is the built-in rule. */
-  strategyCode(rules: T.Rules | null): Promise<T.Rules>;
+  /** The same strategy written out as code. Without one it is the built-in rule, with these numbers or those of the settings. */
+  strategyCode(rules: T.Rules | null, numbers?: T.Settings["strategy"]): Promise<T.Rules>;
   /** What is wrong with a strategy's code, if anything. */
   checkStrategy(rules: T.Rules): Promise<T.Fault | null>;
   /** Claude turns words into a strategy, or changes the `current` one. Nothing is saved. */

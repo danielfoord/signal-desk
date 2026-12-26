@@ -17,11 +17,11 @@ export const tauriApi: Api = {
   fetchAndAnalyse: (timeframe) => invoke("fetch_and_analyse", { timeframe }),
   watchlist: () => invoke("watchlist"),
   chart: (symbol, timeframe) => invoke("chart", { symbol, timeframe }),
-  backtest: (symbol, timeframe, last, rules) => invoke("backtest", { symbol, timeframe, last, rules }),
-  backtestTogether: (group, last, rules) =>
-    invoke("backtest_together", { group, last, followed: rules === "followed", rules: rules === "followed" ? null : rules }),
+  backtest: (symbol, timeframe, last, rules, terms) => invoke("backtest", { symbol, timeframe, last, rules, terms }),
+  backtestTogether: (group, last, rules, terms) =>
+    invoke("backtest_together", { group, last, followed: rules === "followed", rules: rules === "followed" ? null : rules, terms }),
   presets: () => invoke("presets"),
-  strategyCode: (rules) => invoke("strategy_code", { rules }),
+  strategyCode: (rules, numbers) => invoke("strategy_code", { rules, numbers: numbers ?? null }),
   checkStrategy: (rules) => invoke("check_strategy", { rules }),
   draftStrategy: (wish, current) => invoke("draft_strategy", { wish, current }),
   exportMql5: (rules) => invoke("export_mql5", { rules }),

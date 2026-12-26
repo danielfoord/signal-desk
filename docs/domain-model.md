@@ -33,6 +33,8 @@ Claude gives its judgement and can only hold a new position back.
 | Risk | What a position loses at its stop, in percent of the account. A price that jumps past the stop loses more. |
 | Size | How much of the account a position may use: the risk divided by the distance to the stop, up to the largest position. |
 | Room | What the open positions leave for a new one: of the total risk, and of the account. |
+| Funds | The money a backtest is made with: what the account starts with, and what is paid in each month. |
+| Terms | What one backtest takes in place of the settings: sizes, funds, costs, or the built-in rule's numbers. It changes no signal until the user saves it. |
 | Journal | Every signal made going forward. It is only added to. |
 | Scorecard | How journalled signals did, split by whether Claude agreed. |
 | Rotation | A few funds ranked once a month, of which the best are held in equal shares until the next. It is off until the user turns it on. |
@@ -49,6 +51,8 @@ Claude gives its judgement and can only hold a new position back.
 3. A candle that is still forming is never used.
 4. Backtests fill at the next bar's open and include costs. They leave out Claude and past blackouts.
    Their figures are those of the whole account, with every position sized by its stop. If any had no stop there are none.
+   Gains stay in the account, so they compound. What is paid in is no gain, and waits in cash for the next position. Buying
+   and holding gets the same payments on the same days. Exchange rates are left out.
 5. The scorecard judges only journalled signals. Nothing is backfilled.
 6. Sample data is never journalled.
 7. Code sees closed candles up to the one it decides, and nothing else: no files, no network, no clock. See

@@ -269,7 +269,12 @@ pub fn written(rules: &Rules) -> String {
 pub fn built_in(s: &Strategy) -> String {
     format!(
         "// The built-in trend rule: long while the fast average is above the slow one, otherwise short.
-// No new long above RSI({rsi}) {top}, and no new short below {bottom}.
+// No new long while RSI is high, and no new short while it is low.
+const FAST = {fast};
+const SLOW = {slow};
+const RSI_PERIOD = {rsi};
+const NO_LONG_ABOVE = {top:?};
+const NO_SHORT_BELOW = {bottom:?};
 
 fn start() {{
     #{{}}
@@ -277,15 +282,15 @@ fn start() {{
 
 // Runs at every candle's close and gives the position to hold: LONG, FLAT or SHORT.
 fn candle() {{
-    let fast = sma({fast});
-    let slow = sma({slow});
-    let strength = rsi({rsi});
+    let fast = sma(FAST);
+    let slow = sma(SLOW);
+    let strength = rsi(RSI_PERIOD);
     if is_missing(fast) || is_missing(slow) || is_missing(strength) {{ return FLAT; }}
 
     let trend = if fast > slow {{ LONG }} else if fast < slow && can_short {{ SHORT }} else {{ FLAT }};
     if trend == position {{ return position; }}
-    if trend == LONG && strength > {top} {{ return FLAT; }}
-    if trend == SHORT && strength < {bottom} {{ return FLAT; }}
+    if trend == LONG && strength > NO_LONG_ABOVE {{ return FLAT; }}
+    if trend == SHORT && strength < NO_SHORT_BELOW {{ return FLAT; }}
     trend
 }}
 ",
