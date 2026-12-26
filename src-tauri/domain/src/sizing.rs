@@ -45,6 +45,11 @@ impl Sizing {
         Ok(())
     }
 
+    /// With no position open. All of the account is there to use, and no more: nothing is borrowed.
+    pub fn room(&self) -> Room {
+        Room { risk_pct: self.total_pct, position_pct: 100.0 }
+    }
+
     /// None without a stop on the losing side of the price: then nothing limits the loss.
     pub fn size(&self, side: Stance, price: f64, stop: Option<f64>) -> Option<Size> {
         let stop = stop?;
@@ -57,10 +62,24 @@ impl Sizing {
     }
 }
 
+/// What the open positions leave for new ones, in percent of the account.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Room {
+    pub risk_pct: f64,
+    pub position_pct: f64,
+}
+
+impl Room {
+    pub fn take(&mut self, size: Size) {
+        self.risk_pct -= size.risk_pct;
+        self.position_pct -= size.position_pct;
+    }
+}
+
 impl Size {
-    /// Made smaller where less risk than this is left, down to nothing.
-    pub fn within(self, left_pct: f64) -> Self {
-        let part = (left_pct.max(0.0) / self.risk_pct).min(1.0);
+    /// Made smaller where there is less room than this, down to nothing.
+    pub fn within(self, room: Room) -> Self {
+        let part = (room.risk_pct / self.risk_pct).min(room.position_pct / self.position_pct).clamp(0.0, 1.0);
         // What rounding leaves over is no room.
         let part = if part < 1e-6 { 0.0 } else { part };
         Self { position_pct: self.position_pct * part, risk_pct: self.risk_pct * part, ..self }
@@ -100,12 +119,31 @@ mod tests {
     }
 
     #[test]
-    fn a_position_shrinks_to_the_risk_that_is_left() {
+    fn a_position_shrinks_to_the_room_that_is_left() {
         let size = Sizing::default().size(Stance::Long, 100.0, Some(90.0)).unwrap();
-        assert_eq!(size.within(4.0), size);
-        let half = size.within(0.5);
-        assert!(near(half.position_pct, 5.0) && near(half.risk_pct, 0.5));
-        assert_eq!((size.within(-1.0).position_pct, size.within(1e-12).risk_pct), (0.0, 0.0));
+        let within = |risk_pct, position_pct| size.within(Room { risk_pct, position_pct });
+        assert_eq!(within(4.0, 80.0), size);
+        for half in [within(0.5, 80.0), within(4.0, 5.0)] {
+            assert!(near(half.position_pct, 5.0) && near(half.risk_pct, 0.5), "{half:?}");
+        }
+        for none in [within(-1.0, 80.0), within(1e-12, 80.0), within(4.0, 0.0), within(4.0, -20.0)] {
+            assert_eq!((none.position_pct, none.risk_pct), (0.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn positions_never_use_more_than_the_account() {
+        let limits = Sizing::default();
+        let mut room = limits.room();
+        let sizes: Vec<_> = (0..8)
+            .map(|_| {
+                // A tight stop: the risk of all eight is under the total.
+                let size = limits.size(Stance::Long, 100.0, Some(97.0)).unwrap().within(room);
+                room.take(size);
+                size.position_pct
+            })
+            .collect();
+        assert_eq!(sizes, [20.0, 20.0, 20.0, 20.0, 20.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]
