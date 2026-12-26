@@ -173,7 +173,11 @@ impl Desk {
         for signal in &journal {
             let at = (signal.symbol.clone(), signal.timeframe);
             if let Entry::Vacant(empty) = data.entry(at) {
-                empty.insert(self.candles.load(&signal.symbol, signal.timeframe)?);
+                // The same candles as on the chart. The class of one no longer watched isn't known.
+                empty.insert(match settings.instruments.iter().find(|i| i.symbol == signal.symbol) {
+                    Some(instrument) => self.stored(instrument, signal.timeframe)?,
+                    None => self.candles.load(&signal.symbol, signal.timeframe)?,
+                });
             }
         }
         let horizon = horizon.clamp(1, 500);

@@ -58,13 +58,18 @@ impl Desk {
         self.account.credential()?.ok_or(AppError::SignedOut)
     }
 
+    /// The stored candles. Files saved before weekends were left out still have them.
+    pub(crate) fn stored(&self, instrument: &Instrument, timeframe: Timeframe) -> Result<Series, AppError> {
+        Ok(self.candles.load(&instrument.symbol, timeframe)?.without_weekends(timeframe, instrument.class))
+    }
+
     /// The candles that have closed: stored ones, or made-up ones if the user chose those.
     pub(crate) fn series(&self, settings: &Settings, instrument: &Instrument, timeframe: Timeframe) -> Result<Series, AppError> {
         let now = self.clock.now();
         let series = if settings.sample_data {
             self.sample.series(&instrument.symbol, timeframe, settings.history, now)
         } else {
-            self.candles.load(&instrument.symbol, timeframe)?
+            self.stored(instrument, timeframe)?
         };
         let series = series.closed(timeframe, now);
         if series.is_empty() { Err(AppError::NoData(format!("{} at {}", instrument.symbol, timeframe.name()))) } else { Ok(series) }
@@ -72,7 +77,7 @@ impl Desk {
 
     fn download(&self, settings: &Settings, key: &str, instrument: &Instrument, timeframe: Timeframe) -> Result<(), AppError> {
         let candles = self.market.fetch(key, instrument, timeframe, settings.history)?;
-        let series = Series::new(candles).closed(timeframe, self.clock.now());
+        let series = Series::new(candles).without_weekends(timeframe, instrument.class).closed(timeframe, self.clock.now());
         if series.is_empty() {
             return Err(AppError::NoData(instrument.symbol.to_string()));
         }
@@ -119,7 +124,8 @@ mod tests {
         Tested,
         fakes::{World, desk},
     };
-    use signaldesk_domain::DomainError;
+    use chrono::Datelike;
+    use signaldesk_domain::{DomainError, market::AssetClass};
 
     #[test]
     fn only_good_settings_are_saved() {
@@ -181,6 +187,31 @@ mod tests {
         // Now they are there, so nothing is asked for.
         world.fail_fetch(symbol.as_str());
         assert!(test(Timeframe::M30).is_ok() && test(Timeframe::M5).is_err());
+    }
+
+    #[test]
+    fn weekends_are_neither_stored_nor_read_from_older_files() {
+        let (desk, world) = desk(World::default());
+        desk.set_secret(Secret::TwelveDataKey, "k").unwrap();
+        let settings = desk.settings().unwrap();
+        // The candles that are fetched have every day of the week.
+        let all = desk.market.fetch("k", &settings.instruments[0], Timeframe::D1, 1).unwrap();
+        let weekdays = |series: &Series| series.candles().iter().all(|c| c.time.weekday().num_days_from_monday() < 5);
+        desk.refresh(Timeframe::D1).unwrap();
+        for instrument in &settings.instruments {
+            let saved = desk.candles.load(&instrument.symbol, Timeframe::D1).unwrap();
+            if instrument.class == AssetClass::Stock {
+                assert_eq!(saved.len(), all.len());
+                continue;
+            }
+            assert!(weekdays(&saved) && saved.len() < all.len());
+            // As an older version saved them.
+            desk.candles.save(&instrument.symbol, Timeframe::D1, &Series::new(all.clone())).unwrap();
+            assert_eq!(desk.series(&settings, instrument, Timeframe::D1).unwrap(), saved);
+            let tested = desk.backtest(&instrument.symbol, Timeframe::D1, None, Tested::BuiltIn).unwrap();
+            assert!(tested.report.curve.iter().all(|p| p.time.weekday().num_days_from_monday() < 5));
+        }
+        assert_eq!(world.stored(), settings.instruments.len());
     }
 
     #[test]
