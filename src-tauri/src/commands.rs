@@ -4,7 +4,7 @@ use crate::App;
 use chrono::{NaiveDateTime, Utc};
 use signaldesk_application::{
     Agenda, AppError, BacktestView, ChartView, ChatAnswer, ChatTurn, Desk, Group, RotationUpdate, RotationView, RunReport, ScorecardView,
-    Tested, TogetherView, WatchRow,
+    Terms, Tested, TogetherView, WatchRow,
     ports::{Draft, Exported, Secret, SignInStep},
 };
 use signaldesk_domain::{
@@ -14,6 +14,7 @@ use signaldesk_domain::{
     schedule,
     sentiment::Sentiment,
     settings::Settings,
+    strategy::Strategy,
 };
 use std::path::PathBuf;
 use tauri::{State, ipc::Channel};
@@ -147,9 +148,10 @@ pub async fn backtest(
     timeframe: Timeframe,
     last: Option<usize>,
     rules: Option<Rules>,
+    terms: Terms,
 ) -> Result<BacktestView, Failure> {
     let symbol = self::symbol(&symbol)?;
-    work(&state, move |d| d.backtest(&symbol, timeframe, last, rules.as_ref().map_or(Tested::BuiltIn, Tested::Own))).await
+    work(&state, move |d| d.backtest(&symbol, timeframe, last, rules.as_ref().map_or(Tested::BuiltIn, Tested::Own), &terms)).await
 }
 
 /// `followed` tests each instrument with its own strategy. Otherwise all are tested with `rules`, or without those the built-in rule.
@@ -160,10 +162,11 @@ pub async fn backtest_together(
     last: Option<usize>,
     followed: bool,
     rules: Option<Rules>,
+    terms: Terms,
 ) -> Result<TogetherView, Failure> {
     let job = move |d: &Desk| {
         let tested = if followed { Tested::Followed } else { rules.as_ref().map_or(Tested::BuiltIn, Tested::Own) };
-        d.backtest_together(group, last, tested)
+        d.backtest_together(group, last, tested, &terms)
     };
     work(&state, job).await
 }
@@ -176,8 +179,8 @@ pub fn presets() -> Vec<Rules> {
 
 /// The same strategy as code. Without `rules` it is the built-in rule, with the numbers from Settings.
 #[tauri::command]
-pub async fn strategy_code(state: State<'_, App>, rules: Option<Rules>) -> Result<Rules, Failure> {
-    work(&state, move |d| d.strategy_code(rules.as_ref())).await
+pub async fn strategy_code(state: State<'_, App>, rules: Option<Rules>, numbers: Option<Strategy>) -> Result<Rules, Failure> {
+    work(&state, move |d| d.strategy_code(rules.as_ref(), numbers)).await
 }
 
 /// What is wrong with a strategy's code, if anything.

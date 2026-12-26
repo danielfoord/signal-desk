@@ -3,13 +3,51 @@
 //! One instrument alone and several that share the account go through the same [`simulate`].
 
 use crate::{
+    DomainError,
     market::{Candle, Instrument, Series, Symbol, Timeframe},
     sizing::{Room, Size, Sizing},
     strategy::{Plan, Stance},
 };
-use chrono::NaiveDateTime;
-use serde::Serialize;
+use chrono::{Datelike, NaiveDateTime};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+
+/// The money in the account of a backtest. Gains stay in it, and every position is sized by what it is worth by then.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Funds {
+    pub start: f64,
+    /// Paid in at the first open of every month after the one it starts in.
+    pub monthly: f64,
+}
+
+impl Default for Funds {
+    fn default() -> Self {
+        Self { start: 3_000.0, monthly: 300.0 }
+    }
+}
+
+impl Funds {
+    pub fn validate(&self) -> Result<(), DomainError> {
+        let fail = |why: &str| Err(DomainError::InvalidSettings(why.into()));
+        if !(1.0..=1e9).contains(&self.start) {
+            return fail("an account starts with 1 to 1,000,000,000");
+        }
+        if !(0.0..=1e9).contains(&self.monthly) {
+            return fail("what is added each month runs from 0 to 1,000,000,000");
+        }
+        Ok(())
+    }
+}
+
+/// The account in money, at the same time as the point of the curve with the same place.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Balance {
+    pub paid_in: f64,
+    pub value: f64,
+    /// What it would be worth with everything paid in put into the instruments and held.
+    pub hold: f64,
+}
 
 /// One position, from fill to exit.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -27,6 +65,10 @@ pub struct Trade {
     pub size: Option<Size>,
     /// What it did to the account.
     pub account_pct: Option<f64>,
+    /// The money in it when it was opened.
+    pub stake: Option<f64>,
+    /// The money it made, after costs and financing.
+    pub gain: Option<f64>,
     /// Still open: valued at the last close.
     pub open: bool,
 }
@@ -34,6 +76,7 @@ pub struct Trade {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Point {
     pub time: NaiveDateTime,
+    /// What is paid in on the way is no gain, but waits in cash for the next position.
     pub strategy_pct: f64,
     pub buy_hold_pct: f64,
     pub drawdown_pct: f64,
@@ -68,6 +111,7 @@ pub struct Report {
     pub trades: Vec<Trade>,
     /// Empty without figures.
     pub curve: Vec<Point>,
+    pub balance: Vec<Balance>,
 }
 
 /// An instrument that shares the account, with the strategy it follows here.
@@ -114,7 +158,7 @@ struct Position {
 }
 
 impl Position {
-    /// What was put in, where the account began as 1.
+    /// The money that was put in.
     fn stake(&self) -> f64 {
         self.entry_equity * self.size.map_or(0.0, |s| s.position_pct / 100.0)
     }
@@ -199,6 +243,8 @@ impl<'a> Runner<'a> {
             return_pct,
             size: p.size,
             account_pct: p.size.map(|s| s.position_pct / 100.0 * return_pct),
+            stake: p.size.map(|_| p.stake()),
+            gain: p.size.map(|_| p.stake() * p.gain(price)),
             open,
         };
         Some((trade, p.stake() * p.gain(price)))
@@ -206,15 +252,23 @@ impl<'a> Runner<'a> {
 }
 
 /// Runs the rule over the candles from `from` on, starting with no position.
-pub fn run(series: &Series, plan: Plan, instrument: &Instrument, timeframe: Timeframe, from: usize, sizing: &Sizing) -> Report {
+pub fn run(
+    series: &Series,
+    plan: Plan,
+    instrument: &Instrument,
+    timeframe: Timeframe,
+    from: usize,
+    sizing: &Sizing,
+    funds: &Funds,
+) -> Report {
     let runner = Runner::of(Member { instrument, series, plan }, timeframe, sizing).starting(from);
     let per_year = 252.0 * timeframe.bars_per_day(instrument.class);
-    simulate(&mut [runner], timeframe, sizing).report(|_| per_year)
+    simulate(&mut [runner], timeframe, sizing, funds).report(|_| per_year)
 }
 
 /// Runs several instruments in one account, as the app gives its signals: a new position gets what the open ones leave, in the
 /// order of the list, and one that finds no room isn't offered again. `last` limits it to that many of the latest candles.
-pub fn together(members: &[Member], timeframe: Timeframe, last: Option<usize>, sizing: &Sizing) -> Shared {
+pub fn together(members: &[Member], timeframe: Timeframe, last: Option<usize>, sizing: &Sizing, funds: &Funds) -> Shared {
     let mut all: Vec<Runner> = members.iter().map(|m| Runner::of(*m, timeframe, sizing)).collect();
     if let Some(last) = last {
         let times: BTreeSet<_> = all.iter().flat_map(Runner::times).collect();
@@ -235,7 +289,7 @@ pub fn together(members: &[Member], timeframe: Timeframe, last: Option<usize>, s
         })
         .collect();
     let mut sized: Vec<Runner> = all.into_iter().zip(&parts).filter(|(_, part)| part.without_stop == 0).map(|(r, _)| r).collect();
-    let outcome = simulate(&mut sized, timeframe, sizing);
+    let outcome = simulate(&mut sized, timeframe, sizing, funds);
     for r in &sized {
         let part = parts.iter_mut().find(|p| p.symbol == r.instrument.symbol).expect("every runner has its part");
         let of_it = outcome.trades.iter().filter(|t| t.symbol == part.symbol);
@@ -258,7 +312,9 @@ struct Outcome {
     returns: Vec<f64>,
     trades: Vec<Trade>,
     curve: Vec<Point>,
-    equity: f64,
+    balance: Vec<Balance>,
+    /// What the account became for each 1 in it from the start.
+    growth: f64,
     hold_pct: f64,
     max_drawdown: f64,
     /// Steps with a position open.
@@ -266,15 +322,22 @@ struct Outcome {
     in_use_pct: f64,
 }
 
-fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing) -> Outcome {
+fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds: &Funds) -> Outcome {
     let times: BTreeSet<NaiveDateTime> = runners.iter().flat_map(|r| r.times()).collect();
     let bases: Vec<f64> = runners.iter().map(|r| r.price).collect();
     // `settled` is the account without the gains of what is still open.
-    let (mut settled, mut equity, mut peak) = (1.0_f64, 1.0_f64, 1.0_f64);
+    let (mut settled, mut equity, mut paid_in) = (funds.start, funds.start, funds.start);
+    // What was paid in is no gain, so these go by what a 1 became.
+    let (mut growth, mut peak) = (1.0_f64, 1.0_f64);
+    // Equal parts, each in cash until its instrument has candles. `held` is how many times that is held.
+    let hold = |runners: &[Runner]| runners.iter().zip(&bases).map(|(r, base)| r.price / base).sum::<f64>() / bases.len() as f64;
+    let mut held = funds.start;
+    let month = |time: &NaiveDateTime| (time.year(), time.month());
+    let mut current = times.first().map(month);
     let mut outcome = Outcome::default();
 
     for now in times {
-        let before = equity;
+        let mut before = equity;
         for r in runners.iter_mut() {
             let Some(bar) = r.opening(now) else { continue };
             r.price = bar.open;
@@ -288,6 +351,12 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing) -> Ou
                 settled += gain;
                 outcome.trades.push(trade);
             }
+        }
+        if current.replace(month(&now)) != Some(month(&now)) {
+            settled += funds.monthly;
+            before += funds.monthly;
+            paid_in += funds.monthly;
+            held += funds.monthly / hold(runners);
         }
         let worth = settled + gains(runners);
         let mut room = room(runners, worth, sizing);
@@ -327,22 +396,24 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing) -> Ou
         equity = (settled + gains(runners)).max(0.0);
         outcome.held += usize::from(runners.iter().any(|r| r.position.is_some()));
         outcome.in_use_pct += 100.0 - self::room(runners, equity, sizing).position_pct;
-        outcome.returns.push(if before > 0.0 { equity / before - 1.0 } else { 0.0 });
-        peak = peak.max(equity);
-        let drawdown = 1.0 - equity / peak;
+        let step = if before > 0.0 { equity / before } else { 1.0 };
+        outcome.returns.push(step - 1.0);
+        growth *= step;
+        peak = peak.max(growth);
+        let drawdown = 1.0 - growth / peak;
         outcome.max_drawdown = outcome.max_drawdown.max(drawdown);
-        // Equal parts, each in cash until its instrument has candles.
-        let hold = runners.iter().zip(&bases).map(|(r, base)| r.price / base).sum::<f64>() / bases.len() as f64;
+        let hold = hold(runners);
         outcome.hold_pct = (hold - 1.0) * 100.0;
+        outcome.balance.push(Balance { paid_in, value: equity, hold: held * hold });
         outcome.curve.push(Point {
             time: now,
-            strategy_pct: (equity - 1.0) * 100.0,
+            strategy_pct: (growth - 1.0) * 100.0,
             buy_hold_pct: outcome.hold_pct,
             drawdown_pct: drawdown * 100.0,
         });
     }
     outcome.in_use_pct /= outcome.returns.len().max(1) as f64;
-    outcome.equity = equity;
+    outcome.growth = growth;
     for r in runners {
         if let Some(end) = r.candles.last() {
             outcome.trades.extend(r.close(end.time, end.close, true).map(|(trade, _)| trade));
@@ -373,13 +444,13 @@ fn room(runners: &[Runner], worth: f64, sizing: &Sizing) -> Room {
 impl Outcome {
     /// `per_year` turns the number of steps into how many of them make a year.
     fn report(self, per_year: impl Fn(f64) -> f64) -> Report {
-        let Self { returns, trades, curve, equity, hold_pct, max_drawdown, held, .. } = self;
+        let Self { returns, trades, curve, balance, growth, hold_pct, max_drawdown, held, .. } = self;
         if returns.is_empty() {
             return Report::default();
         }
         let without_stop = trades.iter().filter(|t| t.size.is_none()).count();
         if without_stop > 0 {
-            return Report { stats: None, without_stop, trades, curve: Vec::new() };
+            return Report { without_stop, trades, ..Report::default() };
         }
         let n = returns.len() as f64;
         let per_year = per_year(n);
@@ -393,8 +464,8 @@ impl Outcome {
         let losses: f64 = done.iter().map(|pct| (-pct).max(0.0)).sum();
         let stats = Stats {
             bars: returns.len(),
-            total_return_pct: (equity - 1.0) * 100.0,
-            cagr_pct: yearly_pct(equity, n / per_year),
+            total_return_pct: (growth - 1.0) * 100.0,
+            cagr_pct: yearly_pct(growth, n / per_year),
             buy_hold_pct: hold_pct,
             max_drawdown_pct: max_drawdown * 100.0,
             sharpe: annual(deviation),
@@ -406,7 +477,7 @@ impl Outcome {
             worst_loss_pct: done.iter().fold(0.0, |worst, pct| worst.max(-pct)),
             largest_position_pct: trades.iter().filter_map(|t| t.size).fold(0.0, |most, s| most.max(s.position_pct)),
         };
-        Report { stats: Some(stats), without_stop, trades, curve }
+        Report { stats: Some(stats), without_stop, trades, curve, balance }
     }
 }
 
@@ -450,7 +521,7 @@ mod tests {
 
     fn simulate(series: &Series, wanted: &[(Stance, Option<Size>)], instrument: &Instrument, timeframe: Timeframe, from: usize) -> Report {
         let runner = Runner::new(instrument, series.candles(), wanted.to_vec(), from);
-        super::simulate(&mut [runner], timeframe, &Sizing::default()).report(|_| 252.0)
+        super::simulate(&mut [runner], timeframe, &Sizing::default(), &Funds::default()).report(|_| 252.0)
     }
 
     /// Each stance with this much of the account in it.
@@ -506,12 +577,55 @@ mod tests {
     }
 
     #[test]
+    fn gains_compound_and_what_is_paid_in_is_no_gain() {
+        // It doubles in January and in February, when 500 come in at the first open. The last position is a new one.
+        let prices = [(0, 100.0, 100.0), (20, 100.0, 200.0), (40, 200.0, 400.0), (50, 400.0, 400.0), (55, 400.0, 440.0)];
+        let s = Series::new(prices.map(|(n, o, c)| Candle::new(day(n), o, c, o, c).unwrap()).to_vec());
+        let wanted = with(100.0, &[Stance::Long, Stance::Long, Stance::Flat, Stance::Long, Stance::Long]);
+        let instrument = instrument(0.0, 0.0);
+        let funds = Funds { start: 1_000.0, monthly: 500.0 };
+        let mut runner = [Runner::new(&instrument, s.candles(), wanted, 1)];
+        let r = super::simulate(&mut runner, Timeframe::D1, &Sizing::default(), &funds).report(|_| 252.0);
+        assert_eq!(r.balance[0], Balance { paid_in: 1_000.0, value: 2_000.0, hold: 2_000.0 });
+        // The 500 are idle until the next position, while holding would have bought with them at 200.
+        assert_eq!(r.balance[1], Balance { paid_in: 1_500.0, value: 4_500.0, hold: 5_000.0 });
+        assert_eq!((r.trades[0].stake, r.trades[0].gain), (Some(1_000.0), Some(3_000.0)));
+        assert_eq!(r.trades[1].stake, Some(4_500.0));
+        assert!(close(r.balance[3].value, 4_950.0) && close(r.balance[3].hold, 5_500.0));
+        // 2,000 for 1,000, then 4,500 for 2,500, then a tenth more.
+        assert!(close(r.stats.unwrap().total_return_pct, (2.0 * 1.8 * 1.1 - 1.0) * 100.0));
+        assert!(close(r.curve[1].buy_hold_pct, 300.0));
+    }
+
+    #[test]
+    fn money_changes_nothing_in_the_percentages_until_more_is_paid_in() {
+        let s = bars(&(0..90).map(|i| (100.0 + f64::from(i % 7), 101.0 + f64::from(i % 5))).collect::<Vec<_>>());
+        let rules = above_100(4.0);
+        let tested = |start, monthly| {
+            let funds = Funds { start, monthly };
+            run(&s, Plan::from(&rules), &instrument(3.0, 1.0), Timeframe::D1, 1, &Sizing::default(), &funds)
+        };
+        let (small, large) = (tested(1_000.0, 0.0), tested(50_000.0, 0.0));
+        let pct = |r: &Report| r.stats.as_ref().unwrap().total_return_pct;
+        assert!(!small.trades.is_empty() && close(pct(&small), pct(&large)));
+        assert!((large.balance.last().unwrap().value - 50.0 * small.balance.last().unwrap().value).abs() < 1e-6);
+        // Without more paid in, the trades add up to what it ends with.
+        let made: f64 = small.trades.iter().filter_map(|t| t.gain).sum();
+        assert!((small.balance.last().unwrap().value - 1_000.0 - made).abs() < 1e-6);
+        let saving = tested(1_000.0, 100.0);
+        let (last, made) = (saving.balance.last().unwrap(), saving.trades.iter().filter_map(|t| t.gain).sum::<f64>());
+        assert!(last.paid_in >= 1_200.0 && (last.value - last.paid_in - made).abs() < 1e-6);
+        assert!(Funds { start: 0.0, monthly: 0.0 }.validate().is_err() && Funds { start: 1.0, monthly: -1.0 }.validate().is_err());
+    }
+
+    #[test]
     fn a_strategys_stop_sizes_its_trades() {
         use crate::rules::{Comparison, Condition, Operand, Rules};
         let above = Condition { left: Operand::Close, is: Comparison::Above, right: Operand::Number { value: 1.0 } };
         let s = bars(&[(100.0, 100.0), (100.0, 100.0), (100.0, 90.0), (89.0, 89.0)]);
         let of = |stop_pct| Rules { name: "R".into(), open_long: vec![above], stop_pct, ..Rules::default() };
-        let tested = |stop_pct| run(&s, Plan::from(&of(stop_pct)), &instrument(0.0, 0.0), Timeframe::D1, 1, &Sizing::default());
+        let tested =
+            |stop_pct| run(&s, Plan::from(&of(stop_pct)), &instrument(0.0, 0.0), Timeframe::D1, 1, &Sizing::default(), &Funds::default());
         // 1% of the account at a stop 10% away is a tenth of it. The next open is past the stop, so it loses more than 1%.
         let r = tested(10.0);
         assert!(close(r.trades[0].size.unwrap().position_pct, 10.0) && close(r.trades[0].account_pct.unwrap(), -1.1), "{r:?}");
@@ -547,7 +661,7 @@ mod tests {
         let falling = bars(&(0..60).map(|i| (200.0 - f64::from(i), 200.0 - f64::from(i))).collect::<Vec<_>>());
         let strategy = Strategy { fast: 2, slow: 5, rsi_min_short: 0.0, ..Strategy::default() };
         let stock = |short| Instrument { class: AssetClass::Stock, short, ..instrument(0.0, 0.0) };
-        let tested = |short| run(&falling, Plan::from(&strategy), &stock(short), Timeframe::D1, 20, &Sizing::default());
+        let tested = |short| run(&falling, Plan::from(&strategy), &stock(short), Timeframe::D1, 20, &Sizing::default(), &Funds::default());
         assert!(tested(None).trades.is_empty());
         let allowed = tested(Some(true));
         assert_eq!(allowed.trades[0].side, Stance::Short);
@@ -558,7 +672,7 @@ mod tests {
     fn too_little_to_run_gives_nothing() {
         let s = bars(&[(1.0, 1.0)]);
         assert_eq!(
-            run(&s, Plan::from(&Strategy::default()), &instrument(0.0, 0.0), Timeframe::D1, 0, &Sizing::default()),
+            run(&s, Plan::from(&Strategy::default()), &instrument(0.0, 0.0), Timeframe::D1, 0, &Sizing::default(), &Funds::default()),
             Report::default()
         );
     }
@@ -585,7 +699,7 @@ mod tests {
             .collect();
         let members: Vec<_> =
             made.iter().map(|(instrument, series, rules)| Member { instrument, series, plan: Plan::from(rules) }).collect();
-        together(&members, Timeframe::D1, last, &Sizing::default())
+        together(&members, Timeframe::D1, last, &Sizing::default(), &Funds::default())
     }
 
     #[test]
@@ -596,14 +710,18 @@ mod tests {
         let stops = vec![None, Some(90.0), None, None, None];
         let ran = Run { stances: vec![Stance::Flat, Stance::Long, Stance::Long, Stance::Long, Stance::Flat], stops, ..Run::default() };
         let rules = Rules { code: Some("x".into()), ..Rules::default() };
-        let tested = |from| run(&s, Plan::Ran(&rules, &ran), &instrument(0.0, 0.0), Timeframe::D1, from, &Sizing::default());
+        let tested =
+            |from| run(&s, Plan::Ran(&rules, &ran), &instrument(0.0, 0.0), Timeframe::D1, from, &Sizing::default(), &Funds::default());
         assert!(close(tested(2).trades[0].size.unwrap().position_pct, 10.0));
         // By now the stop is a quarter of the price away, so 4% of the account risks 1%.
         let later = tested(4);
         assert!(close(later.trades[0].size.unwrap().position_pct, 4.0) && later.stats.is_some(), "{later:?}");
         // The next position doesn't get the stop of the one before.
         let ran = Run { stances: vec![Stance::Long, Stance::Flat, Stance::Long, Stance::Long, Stance::Long], ..ran };
-        assert_eq!(run(&s, Plan::Ran(&rules, &ran), &instrument(0.0, 0.0), Timeframe::D1, 3, &Sizing::default()).without_stop, 1);
+        assert_eq!(
+            run(&s, Plan::Ran(&rules, &ran), &instrument(0.0, 0.0), Timeframe::D1, 3, &Sizing::default(), &Funds::default()).without_stop,
+            1
+        );
     }
 
     #[test]
@@ -612,8 +730,14 @@ mod tests {
         let series = bars(&closes.iter().zip(closes.iter().skip(1)).map(|(a, b)| (a * 1.001, *b)).collect::<Vec<_>>());
         let (instrument, rules) = (instrument(10.0, 1.0), above_100(4.0));
         let plan = Plan::from(&rules);
-        let alone = run(&series, plan, &instrument, Timeframe::D1, plan.warm_up(), &Sizing::default());
-        let shared = together(&[Member { instrument: &instrument, series: &series, plan }], Timeframe::D1, None, &Sizing::default());
+        let alone = run(&series, plan, &instrument, Timeframe::D1, plan.warm_up(), &Sizing::default(), &Funds::default());
+        let shared = together(
+            &[Member { instrument: &instrument, series: &series, plan }],
+            Timeframe::D1,
+            None,
+            &Sizing::default(),
+            &Funds::default(),
+        );
         assert!(alone.trades.len() > 5 && alone.trades == shared.report.trades && alone.curve == shared.report.curve);
         assert_eq!((shared.parts[0].trades, shared.parts[0].no_room), (alone.trades.len(), 0));
     }

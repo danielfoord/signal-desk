@@ -121,7 +121,7 @@ impl Desk {
 mod tests {
     use super::*;
     use crate::{
-        Tested,
+        Terms, Tested,
         fakes::{World, desk},
     };
     use chrono::Datelike;
@@ -179,7 +179,7 @@ mod tests {
     fn a_backtest_downloads_the_candles_it_lacks_once() {
         let (desk, world) = desk(World::default());
         let symbol = &desk.settings().unwrap().instruments[0].symbol;
-        let test = |timeframe| desk.backtest(symbol, timeframe, None, Tested::Followed);
+        let test = |timeframe| desk.backtest(symbol, timeframe, None, Tested::Followed, &Terms::default());
         assert_eq!(test(Timeframe::M30), Err(AppError::MissingSecret(Secret::TwelveDataKey)));
         desk.set_secret(Secret::TwelveDataKey, "k").unwrap();
         assert!(test(Timeframe::M30).is_ok());
@@ -208,7 +208,7 @@ mod tests {
             // As an older version saved them.
             desk.candles.save(&instrument.symbol, Timeframe::D1, &Series::new(all.clone())).unwrap();
             assert_eq!(desk.series(&settings, instrument, Timeframe::D1).unwrap(), saved);
-            let tested = desk.backtest(&instrument.symbol, Timeframe::D1, None, Tested::BuiltIn).unwrap();
+            let tested = desk.backtest(&instrument.symbol, Timeframe::D1, None, Tested::BuiltIn, &Terms::default()).unwrap();
             assert!(tested.report.curve.iter().all(|p| p.time.weekday().num_days_from_monday() < 5));
         }
         assert_eq!(world.stored(), settings.instruments.len());

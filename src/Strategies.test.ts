@@ -89,7 +89,7 @@ it("backtests any strategy from the Backtest screen, with nothing saved", async 
   await screen.findByRole("button", { name: /AAPL/ });
   await fireEvent.click(button("Backtest"));
   await screen.findByText(/AAPL 1D · 110 bars · run at/);
-  expect(backtest.mock.lastCall).toEqual(["AAPL", "1day", null, null]);
+  expect(backtest.mock.lastCall).toEqual(["AAPL", "1day", null, null, {}]);
   const pick = (name: string, value: string) => fireEvent.change(screen.getByRole("combobox", { name }), { target: { value } });
   await pick("Strategy", ORB);
   // It runs at once, on candles that the strategy can be judged on.
@@ -98,7 +98,7 @@ it("backtests any strategy from the Backtest screen, with nothing saved", async 
   await pick("Timeframe", "1min");
   await screen.findByText(/AAPL 1m · 110 bars · run at/);
   await pick("Strategy", "");
-  await waitFor(() => expect(backtest.mock.lastCall).toEqual(["AAPL", "1min", null, null]));
+  await waitFor(() => expect(backtest.mock.lastCall).toEqual(["AAPL", "1min", null, null, {}]));
   expect((await api.settings()).strategies).toEqual([]);
 });
 
@@ -212,10 +212,8 @@ it("shows the code of a strategy, and has a copy of it edited, tested and saved"
   await click(ORB);
   await click("Code", "Show");
   await waitFor(async () => expect((await code()).state.doc.toString()).toContain(`// ${ORB}.`));
-  expect((await code()).state.readOnly).toBe(true);
-  await click("Duplicate and edit");
-  await waitFor(async () => expect((await code()).state.readOnly).toBe(false));
-  expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe(`${ORB} 2`);
+  await click("duplicate it");
+  await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe(`${ORB} 2`));
   await screen.findByText("No faults found.");
   await write("fn candle() {\n    oops\n}");
   await screen.findByText("Line 2: there is nothing called oops");
@@ -235,6 +233,44 @@ it("shows the code of a strategy, and has a copy of it edited, tested and saved"
   await click("Save strategy");
   await screen.findByText("Saved.");
   expect((await api.settings()).strategies).toMatchObject([{ name: `${ORB} 2`, code: "fn candle() { LONG }" }]);
+});
+
+it("lets the code of a new strategy be typed at once, and goes back to its conditions", async () => {
+  const api = await open();
+  await click("New strategy");
+  await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "Mine" } });
+  await click("Code", "Show");
+  expect((await code()).state.doc.toString()).toContain("fn candle()");
+  expect((await code()).state.readOnly).toBe(false);
+  await write("fn candle() { SHORT }");
+  // Both are kept while going to and fro.
+  await click("Conditions", "Show");
+  await fireEvent.click(within(screen.getByRole("region", { name: "Buy when" })).getByRole("button", { name: "Add condition" }));
+  await click("Code", "Show");
+  expect((await code()).state.doc.toString()).toBe("fn candle() { SHORT }");
+  await click("Conditions", "Show");
+  expect(screen.getByLabelText("Buy when, 1, left")).toBeTruthy();
+  await click("Code", "Show");
+  await click("Save strategy");
+  await screen.findByText("Saved.");
+  expect((await api.settings()).strategies).toMatchObject([{ name: "Mine", code: "fn candle() { SHORT }", open_long: [] }]);
+});
+
+it("turns a strategy into code by typing in its code", async () => {
+  const api = await open();
+  await click(ORB);
+  await click("Code", "Show");
+  await waitFor(async () => expect((await code()).state.doc.toString()).toContain(`// ${ORB}.`));
+  const view = await code();
+  view.dispatch({ changes: { from: 0, insert: "// Mine now.\n" } });
+  await screen.findByText("No faults found.");
+  // The same editor goes on, so typing isn't interrupted.
+  expect(await code()).toBe(view);
+  await click("Save strategy");
+  await screen.findByText("Saved.");
+  const [kept] = (await api.settings()).strategies;
+  expect(kept).toMatchObject({ name: ORB, open_long: [], stop_pct: 0, day_trade: false });
+  expect(kept!.code).toMatch(/^\/\/ Mine now\.\n/);
 });
 
 it("starts one in code, from nothing or from the built-in rule, and has Claude change it", async () => {

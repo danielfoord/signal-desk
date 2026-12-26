@@ -2,6 +2,7 @@
 
 use crate::{
     DomainError,
+    backtest::Funds,
     calendar::NewsGuard,
     market::{AssetClass, Costs, Instrument, Symbol, Timeframe},
     rotation::Rotation,
@@ -34,6 +35,8 @@ pub struct Settings {
     pub strategy: Strategy,
     /// How big a position may be.
     pub sizing: Sizing,
+    /// The money a backtest is made with.
+    pub funds: Funds,
     pub rotation: Rotation,
     /// The user's own.
     pub strategies: Vec<Rules>,
@@ -60,6 +63,7 @@ impl Default for Settings {
             news_in_review: true,
             strategy: Strategy::default(),
             sizing: Sizing::default(),
+            funds: Funds::default(),
             rotation: Rotation::default(),
             strategies: Vec::new(),
             instruments: vec![
@@ -77,6 +81,7 @@ impl Settings {
         let fail = |why: &str| Err(DomainError::InvalidSettings(why.into()));
         self.strategy.validate()?;
         self.sizing.validate()?;
+        self.funds.validate()?;
         self.rotation.validate()?;
         if self.model.trim().is_empty() {
             return fail("name a Claude model");

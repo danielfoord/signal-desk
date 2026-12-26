@@ -1,221 +1,412 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import Equity from "../components/Equity.svelte";
   import StrategyOptions from "../components/StrategyOptions.svelte";
-  import type { Desk } from "../lib/desk.svelte";
-  import { isoDay, minutesOf, percent, price, timeframeName, timeframes, unstopped, withinTheDay } from "../lib/format";
+  import TestInputs from "../components/TestInputs.svelte";
+  import { GROUPS, OWN, type Desk } from "../lib/desk.svelte";
+  import { gained, isoDay, minutesOf, money, monthYear, percent, price, span, timeframeName, timeframes, unstopped, withinTheDay } from "../lib/format";
+  import { inCode } from "../lib/rules";
   import type * as T from "../lib/types";
 
   let { desk }: { desk: Desk } = $props();
-  /** Instruments that share the account. No symbol has a star in it. */
-  const GROUPS = { "*watchlist": "Whole watchlist", "*rotation": "Rotation’s funds" };
-  const OWN = "*";
+  /** Large, so it is only loaded where code is shown. */
+  const editor = () => import("../components/CodeEditor.svelte");
+  /** In ms, for typing to go on. */
+  const PAUSE = 350;
+
+  const figures = (stats: T.Stats, together: T.Together | null): [string, string][] => [
+    ["Account return", percent(stats.total_return_pct)],
+    ["Buy and hold", percent(stats.buy_hold_pct)],
+    ["Return a year", percent(stats.cagr_pct)],
+    ["Max drawdown", `${Math.abs(stats.max_drawdown_pct).toFixed(1)}%`],
+    ["Sharpe", stats.sharpe.toFixed(2)],
+    ["Sortino", stats.sortino.toFixed(2)],
+    ["Worst loss", `${stats.worst_loss_pct.toFixed(2)}%`],
+    ["Largest position", `${stats.largest_position_pct.toFixed(1)}%`],
+    ["Trades", String(stats.trades)],
+    ["Win rate", `${stats.win_rate_pct.toFixed(0)}%`],
+    ["Profit factor", stats.profit_factor?.toFixed(2) ?? "–"],
+    ["Time in market", `${stats.time_in_market_pct.toFixed(0)}%`],
+    ...(together ? [["Average in use", `${together.in_use_pct.toFixed(0)}%`] as [string, string]] : []),
+  ];
+
+  type Money = NonNullable<ReturnType<typeof inMoney>>;
+  /** What became of the money. */
+  function inMoney({ curve, balance }: Pick<T.Backtest, "curve" | "balance">) {
+    const [first, last] = [balance[0], balance.at(-1)];
+    const [from, to] = [curve[0], curve.at(-1)];
+    if (!first || !last || !from || !to) return null;
+    const start = first.paid_in;
+    const monthly = (balance.find((b) => b.paid_in > start)?.paid_in ?? start) - start;
+    const profit = last.value - last.paid_in;
+    const months = (Date.parse(to.time) - Date.parse(from.time)) / 86_400_000 / 30.4375;
+    return { ...last, start, monthly, times: monthly ? Math.round((last.paid_in - start) / monthly) : 0, profit, a_month: months >= 1 ? profit / months : null, from: from.time, to: to.time };
+  }
 
   // svelte-ignore state_referenced_locally
-  let symbol = $state(desk.symbol);
-  // svelte-ignore state_referenced_locally
-  let timeframe = $state<T.Timeframe>(desk.timeframe);
-  let last = $state(0);
+  const trial = desk.openTrial();
   let result = $state.raw<T.Backtest | T.Together | null>(null);
   /** What the figures on the screen are for: the choices above may have changed since. */
   let ran = $state("");
+  /** Whether something was changed since. */
+  let stale = $state(false);
+  /** The figures with nothing changed, to compare with. */
+  let before = $state.raw<{ rows: [string, string][]; money: Money | null } | null>(null);
+  /** What those were for. */
+  let beforeOf = "";
+  let tab = $state<"trades" | "code">("trades");
+  /** Whether the curve is in money or in percent. */
+  let pounds = $state(true);
+  /** The code of a strategy that isn't written in code, once it is there. */
+  let shown = $state<string | null>(null);
+  let fault = $state.raw<T.Fault | null>(null);
+
   const stats = $derived(result?.stats);
   const together = $derived(result && "members" in result ? result : null);
   const noRoom = $derived(together?.members.reduce((sum, m) => sum + m.no_room, 0) ?? 0);
-  const group = $derived(symbol in GROUPS ? (symbol as keyof typeof GROUPS) : null);
-  const followed = () => desk.settings?.instruments.find((i) => i.symbol === symbol)?.strategy ?? "";
-  /** The strategy's name. Empty is the built-in rule. */
-  let chosen = $state(followed());
-  const rows = $derived(
-    stats
-      ? [
-          ["Account return", percent(stats.total_return_pct)],
-          ["Buy and hold", percent(stats.buy_hold_pct)],
-          ["CAGR", percent(stats.cagr_pct)],
-          ["Max drawdown", `${Math.abs(stats.max_drawdown_pct).toFixed(1)}%`],
-          ["Sharpe", stats.sharpe.toFixed(2)],
-          ["Sortino", stats.sortino.toFixed(2)],
-          ["Worst loss", `${stats.worst_loss_pct.toFixed(2)}%`],
-          ["Largest position", `${stats.largest_position_pct.toFixed(1)}%`],
-          ["Trades", String(stats.trades)],
-          ["Win rate", `${stats.win_rate_pct.toFixed(0)}%`],
-          ["Profit factor", stats.profit_factor?.toFixed(2) ?? "–"],
-          ["Time in market", `${stats.time_in_market_pct.toFixed(0)}%`],
-          ...(together ? [["Average in use", `${together.in_use_pct.toFixed(0)}%`]] : []),
-        ]
-      : [],
-  );
+  const group = $derived(trial.symbol in GROUPS ? (trial.symbol as keyof typeof GROUPS) : null);
+  const own = $derived(trial.chosen === OWN);
+  /** The strategy as it is changed here. None is the built-in rule. */
+  const rules = $derived<T.Rules | null>(trial.edited[trial.chosen] ?? desk.strategy(trial.chosen));
+  const edited = $derived(trial.edited[trial.chosen] !== undefined);
+  const text = $derived(rules?.code ?? shown);
+  const instrument = $derived(desk.settings?.instruments.find((i) => i.symbol === trial.symbol));
+  const costs = $derived(group === "*rotation" ? { cost_bps: desk.settings!.rotation.cost_bps, financing_bps: 0 } : group ? null : (instrument ?? null));
+  const account = $derived(stats && result ? inMoney(result) : null);
+  const was = $derived(before?.money);
+  const rows = $derived(stats ? figures(stats, together) : []);
 
-  const run = () =>
+  /** The terms that count here: the numbers of the built-in rule only do where it is what is tested. */
+  function terms(): T.Terms {
+    const { built_in, ...others } = $state.snapshot(trial.terms);
+    return built_in && !rules && !own ? { ...others, built_in } : others;
+  }
+
+  const test = () =>
     desk.attempt("Backtesting", async () => {
-      result = null;
       ran = "";
-      const what = `${group ? GROUPS[group] : symbol} ${timeframeName(timeframe)}`;
-      const rules = $state.snapshot(desk.strategy(chosen)) as T.Rules | null;
-      if (group) {
-        const of = group === "*rotation" ? "rotation" : { watchlist: timeframe };
-        result = await desk.api.backtestTogether(of, last || null, chosen === OWN ? "followed" : rules);
-      } else {
-        result = await desk.api.backtest(symbol, timeframe, last || null, rules);
+      const { symbol, timeframe, last } = trial;
+      const name = `${group ? GROUPS[group] : symbol} ${timeframeName(timeframe)}`;
+      const of = $state.snapshot(rules) as T.Rules | null;
+      const unchanged = $state.snapshot(desk.strategy(trial.chosen)) as T.Rules | null;
+      const on = terms();
+      const compare = edited || Object.keys(on).length > 0;
+      const candles = last || null;
+      const run = (rules: T.Rules | null, terms: T.Terms) =>
+        group
+          ? desk.api.backtestTogether(group === "*rotation" ? "rotation" : { watchlist: timeframe }, candles, own ? "followed" : rules, terms)
+          : desk.api.backtest(symbol, timeframe, candles, rules, terms);
+      const found = edited && of?.code !== undefined ? await desk.api.checkStrategy(of) : null;
+      if (again) return;
+      fault = found;
+      if (fault) {
+        ran = `Not tested: fault${fault.line ? ` on line ${fault.line}` : ""} of the code`;
+        return;
       }
-      ran = `${what} · ${result.stats ? `${result.stats.bars} bars · ` : ""}run at ${new Date().toLocaleTimeString("en-GB")}`;
+      const key = JSON.stringify([symbol, timeframe, last, trial.chosen, desk.settings]);
+      const [now, usual] = await Promise.all([run(of, on), compare && key !== beforeOf ? run(unchanged, {}).catch(() => null) : null]);
+      // Something else was chosen in the meantime, so this answers nothing any more.
+      if (again) return;
+      result = now;
+      stale = false;
+      if (!compare || key !== beforeOf) {
+        before = usual?.stats ? { rows: figures(usual.stats, "members" in usual ? usual : null), money: inMoney(usual) } : null;
+        beforeOf = compare ? key : "";
+      }
+      ran = `${name} · ${now.stats ? `${now.stats.bars} bars · ` : ""}run at ${new Date().toLocaleTimeString("en-GB")}`;
     });
 
-  /** After another choice, which has to reach the variables first. */
-  async function again() {
+  let running = false;
+  let again = false;
+  let wait: ReturnType<typeof setTimeout> | undefined;
+
+  /** One at a time. What changes meanwhile is tested right after. */
+  async function run() {
+    clearTimeout(wait);
+    again = true;
+    if (running) return;
+    running = true;
+    while (again) {
+      again = false;
+      await test();
+      // What is still there isn't of what was asked for.
+      if (desk.problems.length) stale = true;
+    }
+    running = false;
+  }
+
+  /** After a change to an input. The last figures stay, dimmed, until the new ones are there. */
+  function soon() {
+    stale = true;
+    clearTimeout(wait);
+    wait = setTimeout(run, PAUSE);
+  }
+
+  function edit(next: T.Rules) {
+    const unchanged = desk.strategy(trial.chosen);
+    if (unchanged && JSON.stringify($state.snapshot(unchanged)) === JSON.stringify($state.snapshot(next))) delete trial.edited[trial.chosen];
+    else trial.edited[trial.chosen] = next;
+    soon();
+  }
+
+  function typed(code: string) {
+    edit(inCode(rules ?? { name: desk.free("My trend rule"), session: "new_york" }, code));
+  }
+
+  /** After another choice at the top, which has to reach the variables first. */
+  async function choose() {
     await tick();
+    result = shown = null;
+    fault = null;
     await run();
   }
 
   async function another() {
     await tick();
     // One that trades within the day can't be judged on longer candles.
-    if (group !== "*rotation" && withinTheDay(desk.strategy(chosen)) && minutesOf(timeframe) > 30) timeframe = "15min";
-    await run();
+    if (group !== "*rotation" && withinTheDay(rules) && minutesOf(trial.timeframe) > 30) trial.timeframe = "15min";
+    await choose();
   }
 
   async function elsewhere() {
     await tick();
+    // They belong to the instrument that was tested before.
+    delete trial.terms.cost_bps;
+    delete trial.terms.financing_bps;
     if (group === "*rotation") {
       // Its funds only have daily candles, and follow nothing of their own.
-      timeframe = "1day";
-      if (chosen === OWN) chosen = "";
+      trial.timeframe = "1day";
+      if (own) trial.chosen = "";
     } else {
-      chosen = group ? OWN : followed();
+      trial.chosen = group ? OWN : desk.followed(trial.symbol);
     }
     await another();
   }
 
-  onMount(() => void run());
+  /** Has signals go by the costs that were tried. Those of a whole watchlist differ, so they are only for a test. */
+  function saveCosts(settings: T.Settings) {
+    const { cost_bps, financing_bps } = trial.terms;
+    if (group === "*rotation") settings.rotation.cost_bps = cost_bps ?? settings.rotation.cost_bps;
+    for (const i of settings.instruments) {
+      if (i.symbol !== trial.symbol) continue;
+      i.cost_bps = cost_bps ?? i.cost_bps;
+      i.financing_bps = financing_bps ?? i.financing_bps;
+    }
+  }
+  /** The rotation has no setting for what holding overnight costs. */
+  const costsCanBeSaved = $derived(group ? group === "*rotation" && trial.terms.cost_bps !== undefined : true);
+
+  /** Writes out what isn't code yet, while its code is looked at. */
+  $effect(() => {
+    if (tab !== "code" || own || rules?.code !== undefined) return;
+    let stale = false;
+    desk.api.strategyCode($state.snapshot(rules) as T.Rules | null, terms().built_in).then(
+      (found) => { if (!stale) shown = found.code ?? ""; },
+      (e) => { if (!stale) desk.problems = [String(e)]; },
+    );
+    return () => { stale = true; };
+  });
+
+  onMount(run);
+  onDestroy(() => clearTimeout(wait));
 </script>
 
-<div class="centre">
+<div class="screen">
   <div class="controls">
     <label class="cap">Instrument
-      <select bind:value={symbol} disabled={desk.busy !== ""} onchange={elsewhere}>
+      <select bind:value={trial.symbol} onchange={elsewhere}>
         {#each desk.rows as row (row.symbol)}<option>{row.symbol}</option>{/each}
         <optgroup label="In one account">{#each Object.entries(GROUPS) as [value, name] (value)}<option {value}>{name}</option>{/each}</optgroup>
       </select>
     </label>
     <label class="cap">Strategy
-      <select class="strategy" bind:value={chosen} disabled={desk.busy !== ""} onchange={another}>
+      <select class="strategy" bind:value={trial.chosen} onchange={another}>
         <StrategyOptions {desk} own={group === "*watchlist"} />
       </select>
     </label>
     <label class="cap">Timeframe
-      <select bind:value={timeframe} disabled={desk.busy !== "" || group === "*rotation"} onchange={again}>
+      <select bind:value={trial.timeframe} disabled={group === "*rotation"} onchange={choose}>
         {#each timeframes as t (t)}<option value={t}>{timeframeName(t)}</option>{/each}
       </select>
     </label>
     <label class="cap">Period
-      <select bind:value={last} disabled={desk.busy !== ""} onchange={again}>
+      <select bind:value={trial.last} onchange={choose}>
         <option value={0}>All history</option>
         <option value={750}>Last 750 bars</option>
         <option value={250}>Last 250 bars</option>
       </select>
     </label>
     <button class="primary" disabled={desk.busy !== ""} onclick={run}>Run backtest</button>
-    <span class="mono" aria-live="polite">{ran}</span>
+    <span class={["mono", { down: fault }]} aria-live="polite">{ran}</span>
   </div>
-  {#if result}
-    {#if result.stats}
-    <div class="curve">
-      <div class="ph">
-        <h2>Equity curve</h2>
-        <span class="mono"><span class="key">━ Strategy</span>&ensp;<span class="muted">┄ Buy and hold</span></span>
+  <div class="columns">
+    <TestInputs {desk} {rules} {own} {costs} onchange={soon} onedit={edit} savecosts={costsCanBeSaved ? saveCosts : null} />
+    <div class="centre">
+      {#if result?.stats}
+        {#if account}
+          <dl class={["money", { stale }]} aria-label="Your money">
+            <div><dt class="cap">You put in</dt><dd class="mono">{money(account.paid_in)}</dd><dd class="muted">{account.times ? `${money(account.start)}, then ${money(account.monthly)} × ${account.times}` : "All at the start"}</dd></div>
+            <div><dt class="cap">You end with</dt><dd class="mono">{money(account.value)}</dd><dd class="muted">{was && was.value !== account.value ? `Before: ${money(was.value)}` : "Gains stay in and compound"}</dd></div>
+            <div><dt class="cap">Profit</dt><dd class="mono {account.profit < 0 ? 'down' : 'up'}">{gained(account.profit)}</dd><dd class="muted">{percent((account.profit / account.paid_in) * 100)} of what you put in{#if account.a_month !== null}, <span class="whole">{gained(account.a_month)} a month</span>{/if}</dd></div>
+            <div><dt class="cap">Buy and hold</dt><dd class="mono">{money(account.hold)}</dd><dd class="muted">{account.hold > account.value ? `${money(account.hold - account.value)} more than the strategy` : `${money(account.value - account.hold)} less than the strategy`}</dd></div>
+            <div><dt class="cap">Over</dt><dd class="mono">{span(account.from, account.to)}</dd><dd class="muted">{monthYear(account.from)} to {monthYear(account.to)}</dd></div>
+          </dl>
+        {/if}
+        <div class={["curve", { stale }]}>
+          <div class="ph">
+            <h2>Equity curve</h2>
+            <span class="mono"><span class="key">━ Strategy</span>&ensp;<span class="muted">┄ Buy and hold</span>{#if pounds}&ensp;<span class="paid">━ Paid in</span>{/if}</span>
+            <span class="unit" role="group" aria-label="Show in"><button class="text" aria-pressed={pounds} onclick={() => (pounds = true)}>£</button><button class="text" aria-pressed={!pounds} onclick={() => (pounds = false)}>%</button></span>
+          </div>
+          <Equity curve={result.curve} balance={pounds ? result.balance : null} />
+        </div>
+      {:else if result}
+        <p class="none" role="status">
+          <strong>No account figures.</strong>
+          {#if together}No instrument could take part. The list on the right says why.{:else}{unstopped(result.without_stop)}. Give every position a stop to see what the strategy does to your account.{/if}
+        </p>
+      {/if}
+      <div class="tabs" role="tablist">
+        <button role="tab" class="quiet" aria-selected={tab === "trades"} onclick={() => (tab = "trades")}>Trades</button>
+        <button role="tab" class="quiet" aria-selected={tab === "code"} onclick={() => (tab = "code")}>Code</button>
       </div>
-      <Equity curve={result.curve} />
+      {#if tab === "code"}
+        <section class="code" aria-label="Code">
+          {#if own}
+            <p class="muted">Each instrument follows its own strategy. Choose one above to see its code.</p>
+          {:else}
+            <p class={["muted", { down: fault }]} role="status">
+              {#if fault}{fault.line ? `Line ${fault.line}: ` : ""}{fault.message}
+              {:else if rules?.code === undefined}Type to change it. It then runs as code, in place of {rules ? "its conditions" : "the built-in rule"}. Nothing is saved until you press Save.
+              {:else}Tested as you type. Nothing is saved until you press Save.{/if}
+            </p>
+            {#if text !== null}
+              {#await editor() then { default: CodeEditor }}{#key trial.chosen}<CodeEditor label="Code" code={text} {fault} onchange={typed} />{/key}{/await}
+            {/if}
+          {/if}
+        </section>
+      {:else}
+        <section class={{ stale }} aria-label="Trades">
+          {#if result}
+          <table>
+            <thead><tr><th>#</th>{#if together}<th class="l">Instrument</th>{/if}<th class="l">Side</th><th>Entry</th><th>Price</th><th>Exit</th><th>Price</th><th>Bars</th><th>Size</th><th>Put in</th><th>Position</th><th>Account</th><th>Made</th></tr></thead>
+            <tbody>
+              {#each [...result.trades].reverse() as t, i (t.symbol + t.entry_time)}
+                <tr>
+                  <td class="mono">{result.trades.length - i}</td>
+                  {#if together}<td class="l">{t.symbol}</td>{/if}
+                  <td class="l {t.side === 'short' ? 'down' : 'up'}">{t.side === "short" ? "Short" : "Long"}</td>
+                  <td class="mono">{isoDay(t.entry_time)}</td>
+                  <td class="num">{price(t.entry_price)}</td>
+                  <td class="mono">{t.open ? "open" : isoDay(t.exit_time)}</td>
+                  <td class="num">{price(t.exit_price)}</td>
+                  <td class="num">{t.bars}</td>
+                  <td class="num">{t.size ? `${t.size.position_pct.toFixed(1)}%` : "no stop"}</td>
+                  <td class="num">{t.stake === null ? "–" : money(t.stake)}</td>
+                  <td class="num {t.return_pct < 0 ? 'down' : 'up'}">{percent(t.return_pct, 2)}</td>
+                  <td class="num {(t.account_pct ?? 0) < 0 ? 'down' : 'up'}">{t.account_pct === null ? "–" : percent(t.account_pct, 2)}</td>
+                  <td class="num {(t.gain ?? 0) < 0 ? 'down' : 'up'}">{t.gain === null ? "–" : gained(t.gain)}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+          {/if}
+        </section>
+      {/if}
     </div>
-    {:else}
-      <p class="none" role="status">
-        <strong>No account figures.</strong>
-        {#if together}No instrument could take part. The list on the right says why.{:else}{unstopped(result.without_stop)}. Give every position a stop to see what the strategy does to your account.{/if}
-      </p>
-    {/if}
-    <section aria-label="Trades">
-      <table>
-        <thead><tr><th>#</th>{#if together}<th class="l">Instrument</th>{/if}<th class="l">Side</th><th>Entry</th><th>Price</th><th>Exit</th><th>Price</th><th>Bars</th><th>Size</th><th>Position</th><th>Account</th></tr></thead>
-        <tbody>
-          {#each [...result.trades].reverse() as t, i (t.symbol + t.entry_time)}
-            <tr>
-              <td class="mono">{result.trades.length - i}</td>
-              {#if together}<td class="l">{t.symbol}</td>{/if}
-              <td class="l {t.side === 'short' ? 'down' : 'up'}">{t.side === "short" ? "Short" : "Long"}</td>
-              <td class="mono">{isoDay(t.entry_time)}</td>
-              <td class="num">{price(t.entry_price)}</td>
-              <td class="mono">{t.open ? "open" : isoDay(t.exit_time)}</td>
-              <td class="num">{price(t.exit_price)}</td>
-              <td class="num">{t.bars}</td>
-              <td class="num">{t.size ? `${t.size.position_pct.toFixed(1)}%` : "no stop"}</td>
-              <td class="num {t.return_pct < 0 ? 'down' : 'up'}">{percent(t.return_pct, 2)}</td>
-              <td class="num {(t.account_pct ?? 0) < 0 ? 'down' : 'up'}">{t.account_pct === null ? "–" : percent(t.account_pct, 2)}</td>
-            </tr>
+    <aside class={{ stale }} aria-label="Statistics">
+      <div class="ph">
+        <h2>Performance</h2>
+        {#if stats && before}<span class="pair muted"><span title="With nothing changed">Before</span><span>Now</span></span>{/if}
+      </div>
+      {#if stats}
+        <div class="stats">
+          {#each rows as [name, value], i (name)}
+            <div class="kv">
+              <span class="muted">{name}</span>
+              <span class="mono pair">{#if before}<span class="muted">{before.rows[i]?.[1]}</span>{/if}<span class={{ other: before && before.rows[i]?.[1] !== value }}>{value}</span></span>
+            </div>
           {/each}
-        </tbody>
-      </table>
-    </section>
-  {/if}
+        </div>
+        <p class="muted verdict">
+          Of the whole account, costs included, without Claude or news blackouts. Every position is sized by what the account is worth by then, so gains compound. What you pay in on the way isn’t counted as a gain here, and waits in cash for the next position. Exchange rates are left out. Buy and hold puts all of the account in{together ? ", in equal parts" : ""}, so compare the drawdown too.
+          {#if result && stats.worst_loss_pct > result.sizing.risk_pct}The worst loss went past the risk of {result.sizing.risk_pct}%, by costs or a price beyond the stop.{/if}
+          {#if stats.trades < 30}{stats.trades} trades is a small sample.{/if}
+        </p>
+      {/if}
+      {#if together}
+        <div class="ph"><h2>In the account</h2></div>
+        <table aria-label="In the account">
+          <thead><tr><th class="l">Instrument</th><th>Trades</th><th>No room</th><th>Account</th></tr></thead>
+          <tbody>
+            {#each together.members as m (m.symbol)}
+              <tr>
+                <td class="l">{m.symbol}{#if !together.strategy}<span class="muted own">{m.strategy}</span>{/if}</td>
+                <td class="num">{m.trades}</td>
+                <td class="num">{m.no_room}</td>
+                <td class="num {m.account_pct < 0 ? 'down' : 'up'}">{percent(m.account_pct)}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+        <div class="verdict">
+          {#if together.members.length}<p class="muted">Account adds up the trades. The account return also has the growth on top of growth, so it differs.</p>{/if}
+          {#if noRoom}<p class="muted">{noRoom === 1 ? "1 signal" : `${noRoom} signals`} found the account full. The app gives a signal once, so {noRoom === 1 ? "it was" : "they were"} missed. Those higher in the list go first.</p>{/if}
+          {#each together.left_out as l (l.symbol)}<p><strong>{l.symbol} left out:</strong> {l.why}.</p>{/each}
+        </div>
+      {/if}
+      {#if result}
+        <div class="ph"><h2>Strategy tested</h2></div>
+        <div class="verdict">
+          <p><strong>{result.strategy ?? "What each one follows"}</strong></p>
+          {#each result.rule as sentence (sentence)}<p class="muted">{sentence}.</p>{/each}
+          {#if "caveat" in result && result.caveat}<p>{result.caveat}.</p>{/if}
+        </div>
+      {/if}
+    </aside>
+  </div>
 </div>
-<aside aria-label="Statistics">
-  {#if result}
-    <div class="ph"><h2>Strategy tested</h2></div>
-    <div class="verdict">
-      <p><strong>{result.strategy ?? "What each one follows"}</strong></p>
-      {#each result.rule as sentence (sentence)}<p class="muted">{sentence}.</p>{/each}
-      {#if "caveat" in result && result.caveat}<p>{result.caveat}.</p>{/if}
-    </div>
-  {/if}
-  {#if result}
-    <div class="ph"><h2>Position size</h2></div>
-    <p class="muted verdict">Each trade risks {result.sizing.risk_pct}% of the account at its stop, with at most {result.sizing.most_pct}% of it in one position. {together ? `Together they risk at most ${result.sizing.total_pct}% and never use more than the account. Settings has all of these.` : "Settings has both."}</p>
-  {/if}
-  <div class="ph"><h2>Performance</h2></div>
-  {#if stats}
-    <div class="stats">
-      {#each rows as [name, value] (name)}<div class="kv"><span class="muted">{name}</span><span class="mono">{value}</span></div>{/each}
-    </div>
-    <p class="muted verdict">
-      Of the whole account, costs included, without Claude or news blackouts. Buy and hold puts all of the account in{together ? ", in equal parts" : ""}, so compare the drawdown too.
-      {#if result && stats.worst_loss_pct > result.sizing.risk_pct}The worst loss went past the risk of {result.sizing.risk_pct}%, by costs or a price beyond the stop.{/if}
-      {#if stats.trades < 30}{stats.trades} trades is a small sample.{/if}
-    </p>
-  {/if}
-  {#if together}
-    <div class="ph"><h2>In the account</h2></div>
-    <table aria-label="In the account">
-      <thead><tr><th class="l">Instrument</th><th>Trades</th><th>No room</th><th>Account</th></tr></thead>
-      <tbody>
-        {#each together.members as m (m.symbol)}
-          <tr>
-            <td class="l">{m.symbol}{#if !together.strategy}<span class="muted own">{m.strategy}</span>{/if}</td>
-            <td class="num">{m.trades}</td>
-            <td class="num">{m.no_room}</td>
-            <td class="num {m.account_pct < 0 ? 'down' : 'up'}">{percent(m.account_pct)}</td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
-    <div class="verdict">
-      {#if together.members.length}<p class="muted">Account adds up the trades. The account return also has the growth on top of growth, so it differs.</p>{/if}
-      {#if noRoom}<p class="muted">{noRoom === 1 ? "1 signal" : `${noRoom} signals`} found the account full. The app gives a signal once, so {noRoom === 1 ? "it was" : "they were"} missed. Those higher in the list go first.</p>{/if}
-      {#each together.left_out as l (l.symbol)}<p><strong>{l.symbol} left out:</strong> {l.why}.</p>{/each}
-    </div>
-  {/if}
-</aside>
 
 <style>
+  .screen { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .columns { flex: 1; min-height: 0; display: flex; }
   .centre { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .controls { display: flex; align-items: flex-end; gap: 12px; padding: 8px 12px; background: var(--surface); border-bottom: 1px solid var(--line); }
+  .controls .mono { align-self: center; }
   label select { display: block; margin-top: 4px; min-width: 110px; font-size: 12px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--ink); }
   label .strategy { width: 260px; }
-  .curve { height: 55%; flex: none; display: flex; flex-direction: column; }
+  .money { display: flex; flex: none; margin: 0; background: var(--surface); border-bottom: 1px solid var(--line); }
+  .money div { flex: 1; min-width: 0; padding: 8px 10px; border-left: 1px solid var(--line); }
+  .money div:first-child { border-left: 0; }
+  .money dd { margin: 2px 0 0; }
+  .money dd.mono { font-size: 17px; line-height: 22px; font-weight: 600; }
+  .whole { white-space: nowrap; }
+  .paid { color: var(--warn); }
+  .unit { display: flex; gap: 8px; }
+  .unit button { color: var(--muted); font-weight: 600; }
+  .unit button[aria-pressed="true"] { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+  section :is(th, td) { padding: 0 5px; }
+  section :is(th, td):first-child { padding-left: 10px; }
+  section :is(th, td):last-child { padding-right: 10px; }
+  .curve { height: 48%; flex: none; display: flex; flex-direction: column; }
   .none { margin: 0; padding: 12px; }
   .key { color: var(--brand); }
-  section { flex: 1; min-height: 0; overflow: auto; background: var(--surface); border-top: 1px solid var(--line); }
-  aside { width: 340px; flex: none; overflow: auto; background: var(--surface); border-left: 1px solid var(--line); }
+  .tabs { display: flex; height: 36px; flex: none; background: var(--surface); border-block: 1px solid var(--line); }
+  .tabs button { height: 100%; padding: 0 16px; font-weight: 600; color: var(--muted); border-width: 0 0 2px; border-radius: 0; }
+  .tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--brand); }
+  section { flex: 1; min-height: 0; overflow: auto; background: var(--surface); }
+  .code { padding: 0 12px 12px; }
+  /* The section scrolls already. */
+  .code :global(.cm-editor) { max-height: none; }
+  .stale { opacity: 0.45; transition: opacity 120ms 300ms; }
+  aside { width: 320px; flex: none; overflow: auto; background: var(--surface); border-left: 1px solid var(--line); }
   .stats { padding: 4px 12px; }
   .stats .kv { padding: 6px 0; }
+  .pair { display: flex; text-align: right; }
+  .pair > span { min-width: 72px; }
+  .other { font-weight: 600; color: var(--brand); }
   .verdict { padding: 0 12px; }
   aside td { padding-block: 5px; }
   .own { display: block; }
+  @media (max-width: 1250px) { aside { width: 280px; } .pair > span { min-width: 62px; } }
 </style>

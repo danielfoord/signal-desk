@@ -9,7 +9,7 @@ use signaldesk_domain::{
     code::{self, Fault, Run},
     market::{Instrument, Series, Symbol, Timeframe},
     rules::Rules,
-    strategy::Plan,
+    strategy::{Plan, Strategy},
 };
 use std::path::PathBuf;
 
@@ -67,12 +67,13 @@ impl Desk {
         Ok(Some(run.map_err(DomainError::Code)?))
     }
 
-    /// A strategy written out as code. None is the built-in rule.
-    pub fn strategy_code(&self, rules: Option<&Rules>) -> Result<Rules, AppError> {
+    /// A strategy written out as code. None is the built-in rule, with these numbers or those of the settings.
+    pub fn strategy_code(&self, rules: Option<&Rules>, numbers: Option<Strategy>) -> Result<Rules, AppError> {
         Ok(match rules {
             Some(rules) => as_code(rules),
             None => {
-                let code = Some(code::built_in(&self.settings()?.strategy));
+                let numbers = numbers.map_or_else(|| self.settings().map(|s| s.strategy), Ok)?;
+                let code = Some(code::built_in(&numbers));
                 Rules { name: "Built-in trend rule".into(), code, ..Rules::default() }
             }
         })
@@ -108,7 +109,7 @@ impl Desk {
 mod tests {
     use super::*;
     use crate::{
-        Tested,
+        Terms, Tested,
         fakes::{World, buy_and_stop, coded, desk},
     };
     use signaldesk_domain::strategy::Stance;
@@ -151,17 +152,20 @@ mod tests {
         assert_eq!(after.strategy, "Buy and stop");
         assert_ne!(after.marks, before.marks);
         assert_eq!(desk.chart(&second, Timeframe::D1).unwrap().strategy, before.strategy);
-        let own = desk.backtest(&first, Timeframe::D1, None, Tested::Followed).unwrap();
+        let own = desk.backtest(&first, Timeframe::D1, None, Tested::Followed, &Terms::default()).unwrap();
         assert_eq!(own.report.stats, after.backtest);
-        assert_ne!(own.report.stats, desk.backtest(&second, Timeframe::D1, None, Tested::Followed).unwrap().report.stats);
+        assert_ne!(
+            own.report.stats,
+            desk.backtest(&second, Timeframe::D1, None, Tested::Followed, &Terms::default()).unwrap().report.stats
+        );
         // A draft can be tried on an instrument that follows something else.
-        let tried = desk.backtest(&second, Timeframe::D1, None, Tested::Own(&buy_and_stop())).unwrap();
+        let tried = desk.backtest(&second, Timeframe::D1, None, Tested::Own(&buy_and_stop()), &Terms::default()).unwrap();
         assert_eq!(
             (own.strategy, own.rule, own.report.stats, own.report.curve),
             (tried.strategy, tried.rule, tried.report.stats, tried.report.curve)
         );
         // And the built-in rule on one that no longer follows it.
-        assert_eq!(desk.backtest(&first, Timeframe::D1, None, Tested::BuiltIn).unwrap().strategy, before.strategy);
+        assert_eq!(desk.backtest(&first, Timeframe::D1, None, Tested::BuiltIn, &Terms::default()).unwrap().strategy, before.strategy);
     }
 
     #[test]
@@ -203,7 +207,7 @@ mod tests {
         let chart = desk.chart(&symbol, Timeframe::D1).unwrap();
         assert_eq!((chart.strategy.as_str(), chart.rule, chart.unfit), ("Coded", vec!["Always long".to_owned()], None));
         assert_eq!(chart.signal.unwrap().stance, Stance::Long);
-        assert_eq!(desk.backtest(&symbol, Timeframe::D1, None, Tested::Followed).unwrap().report.trades.len(), 1);
+        assert_eq!(desk.backtest(&symbol, Timeframe::D1, None, Tested::Followed, &Terms::default()).unwrap().report.trades.len(), 1);
         assert!(desk.watchlist().unwrap()[0].action.is_some());
         assert_eq!(
             desk.export_mql5(&settings.strategies[0]).unwrap_err().to_string(),
@@ -226,7 +230,7 @@ mod tests {
         let chart = desk.chart(&symbol, Timeframe::D1).unwrap();
         assert_eq!((chart.unfit.as_deref(), chart.signal), (Some("line 2 of the code: that is wrong"), None));
         assert_eq!(desk.watchlist().unwrap()[0].action, None);
-        assert!(desk.backtest(&symbol, Timeframe::D1, None, Tested::Followed).is_err());
+        assert!(desk.backtest(&symbol, Timeframe::D1, None, Tested::Followed, &Terms::default()).is_err());
         let run = desk.analyse(Timeframe::D1, false).unwrap();
         assert_eq!(run.problems.iter().filter(|(about, _)| about == "AAPL").count(), 1);
     }

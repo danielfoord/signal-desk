@@ -61,6 +61,7 @@ export function fakeApi(now = Date.now()): Api {
     news_guard: { enabled: true, minutes_before: 30, minutes_after: 30, impacts: ["high", "medium"] },
     news_in_review: true,
     sizing: { risk_pct: 1, most_pct: 20, total_pct: 5 },
+    funds: { start: 3000, monthly: 300 },
     rotation: { on: false, hold: 3, cost_bps: 10, symbols: ["SPY", "QQQ", "IWM", "EFA", "EEM", "TLT", "GLD", "DBC", "VNQ"] },
     strategies: [],
     strategy: { fast: 20, slow: 50, rsi_period: 14, rsi_max_long: 70, rsi_min_short: 30 },
@@ -109,25 +110,43 @@ export function fakeApi(now = Date.now()): Api {
     worst_loss_pct: 1.2,
     largest_position_pct: 12.5,
   };
-  const tested = (symbols: string[]) => ({
-    sizing: structuredClone(settings.sizing),
-    stats,
-    without_stop: 0,
-    trades: symbols.map((symbol) => ({
-      symbol,
-      side: "long" as const,
-      entry_time: candles[60]!.time,
-      entry_price: candles[60]!.close,
-      exit_time: candles[90]!.time,
-      exit_price: candles[90]!.close,
-      bars: 30,
-      return_pct: 3.2,
-      size: { stop: candles[60]!.close * 0.92, position_pct: 12.5, risk_pct: 1 },
-      account_pct: 0.4,
-      open: false,
-    })),
-    curve: candles.slice(50).map((c, i) => ({ time: c.time, strategy_pct: (i * 0.08) * 0.18, buy_hold_pct: i * 0.05, drawdown_pct: (i % 9) / 3 })),
-  });
+  // More risk makes more of everything, so that a change shows.
+  const tested = (symbols: string[], { sizing = structuredClone(settings.sizing), funds = settings.funds }: T.Terms) => {
+    const curve = candles.slice(50).map((c, i) => ({ time: c.time, strategy_pct: i * 0.0145 * sizing.risk_pct, buy_hold_pct: i * 0.05, drawdown_pct: (i % 9) / 3 }));
+    let account: T.Balance = { paid_in: funds.start, value: funds.start, hold: funds.start };
+    const balance = curve.map((point, i) => {
+      const before = curve[i - 1] ?? point;
+      const more = before.time.slice(0, 7) === point.time.slice(0, 7) ? 0 : funds.monthly;
+      const grown = (value: number, is: number, was: number) => ((value + more) * (100 + is)) / (100 + was);
+      return (account = {
+        paid_in: account.paid_in + more,
+        value: grown(account.value, point.strategy_pct, before.strategy_pct),
+        hold: grown(account.hold, point.buy_hold_pct, before.buy_hold_pct),
+      });
+    });
+    return {
+      sizing,
+      stats: { ...stats, total_return_pct: 1.6 * sizing.risk_pct, max_drawdown_pct: 1.9 * sizing.risk_pct },
+      without_stop: 0,
+      trades: symbols.map((symbol) => ({
+        symbol,
+        side: "long" as const,
+        entry_time: candles[60]!.time,
+        entry_price: candles[60]!.close,
+        exit_time: candles[90]!.time,
+        exit_price: candles[90]!.close,
+        bars: 30,
+        return_pct: 3.2,
+        size: { stop: candles[60]!.close * 0.92, position_pct: 12.5, risk_pct: 1 },
+        account_pct: 0.4,
+        stake: funds.start / 8,
+        gain: (funds.start / 8) * 0.032,
+        open: false,
+      })),
+      curve,
+      balance,
+    };
+  };
   const event = (title: string, currency: string, impact: T.Impact, inHours: number): T.Window => {
     const at = now + inHours * 3_600_000;
     return {
@@ -189,8 +208,8 @@ export function fakeApi(now = Date.now()): Api {
       without_stop: 0,
       sample: true,
     }),
-    backtest: async (symbol, _timeframe, _last, rules) => ({ strategy: rules?.name ?? BUILT_IN, rule: described(rules?.name ?? BUILT_IN), caveat: null, ...tested([symbol]) }),
-    backtestTogether: async (group, _last, rules) => {
+    backtest: async (symbol, _timeframe, _last, rules, terms) => ({ strategy: rules?.name ?? BUILT_IN, rule: described(rules?.name ?? BUILT_IN), caveat: null, ...tested([symbol], terms) }),
+    backtestTogether: async (group, _last, rules, terms) => {
       const symbols = group === "rotation" ? settings.rotation.symbols : settings.instruments.map((i) => i.symbol);
       const [out, ...inside] = [...symbols].reverse();
       const own = rules === "followed";
@@ -198,7 +217,7 @@ export function fakeApi(now = Date.now()): Api {
       return {
         strategy: name,
         rule: name ? described(name) : [],
-        ...tested(inside.reverse()),
+        ...tested(inside.reverse(), terms),
         members: inside.map((symbol, i) => ({ symbol, strategy: name ?? followed(symbol), from: candles[50]!.time, trades: 1, no_room: i * 3, without_stop: 0, account_pct: 0.4 - i * 0.3 })),
         left_out: [{ symbol: out!, why: "no candles yet" }],
         in_use_pct: 41,

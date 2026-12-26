@@ -4,6 +4,7 @@
   import OperandField from "../components/OperandField.svelte";
   import type { Desk } from "../lib/desk.svelte";
   import { minutesOf, percent, timeframeName, timeframes, unstopped, withinTheDay } from "../lib/format";
+  import { START, biases, blank, comparisons, inCode, parts, sides } from "../lib/rules";
   import type * as T from "../lib/types";
 
   let { desk }: { desk: Desk } = $props();
@@ -26,23 +27,17 @@
 
   /** Whether the code of a strategy made of conditions is looked at. */
   let reading = $state(false);
-  /** That code. */
-  let shown = $state("");
+  /** That code, once it is there. */
+  let shown = $state<string | null>(null);
   let fault = $state.raw<T.Fault | null>(null);
   let checked = $state(false);
 
   const editing = $derived(desk.editing);
+  const text = $derived(editing?.rules.code ?? shown);
   const coded = $derived(editing?.rules.code !== undefined);
   const saved = $derived(desk.settings?.strategies ?? []);
   const busy = $derived(desk.busy !== "");
   const followers = (name: string) => (desk.settings?.instruments ?? []).filter((i) => i.strategy === name).map((i) => i.symbol);
-  const parts: [T.Part, string, string][] = [
-    ["open_long", "Buy when", "all of these hold"],
-    ["close_long", "Close the long when", "any of these holds"],
-    ["open_short", "Sell short when", "all of these hold"],
-    ["close_short", "Close the short when", "any of these holds"],
-  ];
-  const comparisons: [T.Comparison, string][] = [["above", "is above"], ["below", "is below"], ["crosses_above", "crosses above"], ["crosses_below", "crosses below"]];
   const figures = $derived(
     stats
       ? [
@@ -57,16 +52,6 @@
         ]
       : [],
   );
-
-  const START = `// Buys a breakout in an uptrend, and sells under the 50-bar average.
-fn candle() {
-    if position == LONG {
-        return if close < sma(50) { FLAT } else { LONG };
-    }
-    if close > highest_high(20) && close > sma(200) { return LONG; }
-    FLAT
-}
-`;
 
   /** Checks the code a moment after the last change to it. */
   $effect(() => {
@@ -98,24 +83,15 @@ fn candle() {
     return () => { stale = true; };
   });
 
-  /** A name that no strategy has yet. */
-  function free(name: string) {
-    const taken = new Set([...saved, ...desk.presets].map((s) => s.name));
-    const cut = name.slice(0, 50);
-    let next = cut;
-    for (let n = 2; taken.has(next); n++) next = `${cut} ${n}`;
-    return next;
-  }
-
   /** Opens a copy of a strategy as code of the user's own. None is the built-in rule. */
   const copyAsCode = (rules: T.Rules | null) =>
     desk.attempt("Writing the code", async () => {
       const copy = await desk.api.strategyCode(rules);
-      edit({ ...copy, name: free(copy.name || "My strategy") }, "");
+      edit({ ...copy, name: desk.free(copy.name || "My strategy") }, "");
     });
 
   function edit(rules: T.Rules, name: string) {
-    fault = null;
+    fault = shown = null;
     checked = false;
     desk.editing = { rules: structuredClone($state.snapshot(rules)) as T.Rules, saved: name, notes: "" };
     stats = null;
@@ -134,8 +110,32 @@ fn candle() {
     edit(rules, name);
   }
 
-  const blank = (): T.Rules => ({ name: "", stop_pct: 0, target_pct: 0, day_trade: false, session: "new_york", open_long: [], close_long: [], open_short: [], close_short: [] });
   const rulesNow = () => $state.snapshot(desk.editing!.rules) as T.Rules;
+
+  /** Has code decide in place of the conditions, which are kept to go back to. */
+  function turnInto(code: string) {
+    if (!editing) return;
+    if (!coded) editing.conditions = rulesNow();
+    editing.rules = inCode(rulesNow(), code);
+  }
+
+  function showCode() {
+    reading = true;
+    if (!editing || coded) return;
+    const { open_long, open_short, pullback } = editing.rules;
+    if (editing.code !== undefined) turnInto(editing.code);
+    // There is nothing to write out yet.
+    else if (!open_long.length && !open_short.length && !pullback) turnInto(START);
+  }
+
+  function showConditions() {
+    reading = false;
+    if (!editing?.conditions) return;
+    const { name, session, code } = rulesNow();
+    editing.code = code;
+    editing.rules = { ...editing.conditions, name, session };
+    editing.conditions = undefined;
+  }
 
   const draft = () =>
     desk.attempt(desk.editing ? "Claude is changing the strategy" : "Claude is writing the strategy", async () => {
@@ -153,7 +153,7 @@ fn candle() {
       stats = null;
       tested = none = "";
       if (coded && (fault = await desk.api.checkStrategy(rulesNow()))) throw `The code has a fault${fault.line ? ` on line ${fault.line}` : ""}: ${fault.message}`;
-      const result = await desk.api.backtest(symbol, timeframe, null, rulesNow());
+      const result = await desk.api.backtest(symbol, timeframe, null, rulesNow(), {});
       stats = result.stats;
       if (!stats) none = `No account figures: ${unstopped(result.without_stop)}.`;
       tested = `${symbol} ${timeframeName(timeframe)} · ${stats ? `${stats.bars} bars · ` : ""}run at ${new Date().toLocaleTimeString("en-GB")}`;
@@ -228,11 +228,11 @@ fn candle() {
           {@render session()}
         {:else if editing.rules.pullback}
           <label class="cap">Direction
-            <select bind:value={editing.rules.pullback.sides}><option value="both">Long and short</option><option value="long">Long only</option><option value="short">Short only</option></select>
+            <select bind:value={editing.rules.pullback.sides}>{#each sides as [id, name] (id)}<option value={id}>{name}</option>{/each}</select>
           </label>
           <label class="cap">Take profit, × risk<input class="mono" type="number" step="any" min="0.5" max="10" required bind:value={editing.rules.pullback.target_r} /></label>
           <label class="cap">When VWAP leaves yesterday's
-            <select bind:value={editing.rules.pullback.bias}><option value="block">Don't trade against it</option><option value="require">Only trade with it</option><option value="off">Ignore it</option></select>
+            <select bind:value={editing.rules.pullback.bias}>{#each biases as [id, name] (id)}<option value={id}>{name}</option>{/each}</select>
           </label>
         {:else}
         <label class="cap">Stop loss %<input class="mono" type="number" step="any" min="0" max="99" required bind:value={editing.rules.stop_pct} /></label>
@@ -241,19 +241,16 @@ fn candle() {
         {@render session()}
         {/if}
       </div>
-      {#if !coded}
+      {#if !coded || editing.conditions}
         <div class="views" role="group" aria-label="Show">
-          <button type="button" aria-pressed={!reading} onclick={() => (reading = false)}>{editing.rules.pullback ? "Settings" : "Conditions"}</button>
-          <button type="button" aria-pressed={reading} onclick={() => (reading = true)}>Code</button>
+          <button type="button" aria-pressed={!reading} onclick={showConditions}>{(editing.conditions ?? editing.rules).pullback ? "Settings" : "Conditions"}</button>
+          <button type="button" aria-pressed={reading} onclick={showCode}>Code</button>
         </div>
       {/if}
-      {#if coded}
-        {#await editor then { default: CodeEditor }}<CodeEditor label="Code" code={editing.rules.code ?? ""} fault={checked ? fault : null} onchange={(code) => { if (editing) editing.rules.code = code; }} />{/await}
-        <p class={["state", { down: checked && fault }]} role="status">{!checked ? "Checking…" : fault ? `${fault.line ? `Line ${fault.line}: ` : ""}${fault.message}` : "No faults found."}</p>
-        {@render help()}
-      {:else if reading}
-        <div class="ph bare"><span class="muted">This is what it does, written out. Edit a copy to change anything in it.</span><button type="button" class="primary" disabled={busy} onclick={() => copyAsCode(rulesNow())}>Duplicate and edit</button></div>
-        {#await editor then { default: CodeEditor }}<CodeEditor label="Code" code={shown} readonly />{/await}
+      {#if coded || reading}
+        {#if !coded}<p class="muted state">This is what it does, written out. Type to change it: it then runs as code, in place of its {editing.rules.pullback ? "settings" : "conditions"}. Or <button type="button" class="text" disabled={busy} onclick={() => copyAsCode(rulesNow())}>duplicate it</button> and keep this one.</p>{/if}
+        {#if text !== null}{#await editor then { default: CodeEditor }}<CodeEditor label="Code" code={text} fault={coded && checked ? fault : null} onchange={turnInto} />{/await}{/if}
+        {#if coded}<p class={["state", { down: checked && fault }]} role="status">{!checked ? "Checking…" : fault ? `${fault.line ? `Line ${fault.line}: ` : ""}${fault.message}` : "No faults found."}</p>{/if}
         {@render help()}
       {:else if editing.rules.pullback}
         <section class="about" aria-label="How it trades">
@@ -334,7 +331,6 @@ fn candle() {
   .views button:first-child { border-radius: 3px 0 0 3px; margin-left: 0; }
   .views button:last-child { border-radius: 0 3px 3px 0; }
   .views button[aria-pressed="true"] { background: var(--raised); font-weight: 600; }
-  .bare { border: 0; padding: 0; }
   .state { margin: -4px 0 0; }
   details { max-width: 820px; }
   summary { cursor: pointer; color: var(--brand); padding: 4px 0; }
