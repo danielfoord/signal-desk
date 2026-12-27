@@ -127,6 +127,8 @@ export interface Sizing {
   risk_pct: number;
   most_pct: number;
   total_pct: number;
+  /** The stop of a position whose strategy gives it none, in percent of the price. 0 is none. */
+  stop_pct: number;
 }
 
 /** The money a backtest is made with. */
@@ -145,6 +147,8 @@ export interface Terms {
   /** For every instrument in the test. */
   cost_bps?: number;
   financing_bps?: number;
+  /** Whether every instrument in the test may go short. */
+  short?: boolean;
 }
 
 /** How big one position may be, in percent of the account. */
@@ -245,6 +249,8 @@ export interface Backtest {
   /** The strategy that was tested, and what it does in words. */
   strategy: string;
   rule: string[];
+  /** Whether it would open a short where that is allowed. */
+  goes_short: boolean;
   caveat: string | null;
   sizing: Sizing;
   /** Of the whole account. Null if any position had no stop. */
@@ -256,6 +262,8 @@ export interface Backtest {
   balance: Balance[];
   /** What kept the positions from being larger, for every signal to open one. */
   held_back: HeldBack[];
+  /** How many of those signals got the default stop, because the strategy gave none. */
+  default_stops: number;
 }
 
 /** The user's three limits, and the account itself. */
@@ -265,6 +273,8 @@ export type Limit = "risk" | "most" | "total" | "account";
 export interface HeldBack {
   by: Limit[];
   signals: number;
+  /** The position that the risk of one trade alone would allow, for the middle one of them. */
+  asks_pct: number;
 }
 
 export interface Balance {

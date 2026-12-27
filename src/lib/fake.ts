@@ -60,7 +60,7 @@ export function fakeApi(now = Date.now()): Api {
     sample_data: true,
     news_guard: { enabled: true, minutes_before: 30, minutes_after: 30, impacts: ["high", "medium"] },
     news_in_review: true,
-    sizing: { risk_pct: 1, most_pct: 20, total_pct: 5 },
+    sizing: { risk_pct: 1, most_pct: 20, total_pct: 5, stop_pct: 5 },
     funds: { start: 3000, monthly: 300 },
     rotation: { on: false, hold: 3, cost_bps: 10, symbols: ["SPY", "QQQ", "IWM", "EFA", "EEM", "TLT", "GLD", "DBC", "VNQ"] },
     strategies: [],
@@ -132,7 +132,9 @@ export function fakeApi(now = Date.now()): Api {
     const least = Math.min(...stops.map(([, pct]) => pct));
     const by = stops.filter(([, pct]) => pct <= least * 1.1).map(([limit]) => limit);
     return {
-      held_back: [{ by, signals: symbols.length }] as T.HeldBack[],
+      held_back: [{ by, signals: symbols.length, asks_pct: sizing.risk_pct / 0.08 }] as T.HeldBack[],
+      default_stops: 0,
+      goes_short: true,
       sizing,
       stats: { ...stats, total_return_pct: 1.6 * sizing.risk_pct, max_drawdown_pct: 1.9 * sizing.risk_pct },
       without_stop: 0,

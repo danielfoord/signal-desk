@@ -60,14 +60,14 @@ it("tests again as soon as a number changes, beside what it was before", async (
   await type("Risk per trade %", "2");
   // The usual figures are asked for too, once.
   expect((await asked(3)).slice(1)).toEqual([
-    ["AAPL", "1day", null, null, { sizing: { risk_pct: 2, most_pct: 20, total_pct: 5 } }],
+    ["AAPL", "1day", null, null, { sizing: { risk_pct: 2, most_pct: 20, total_pct: 5, stop_pct: 5 } }],
     ["AAPL", "1day", null, null, {}],
   ]);
   expect(statistics()).toMatch(/Before\s*Now/);
   expect(statistics()).toMatch(/First £1 became\s*£1\.02\s*£1\.03/);
   expect(screen.getByText("was 1")).toBeTruthy();
   await type("Largest position %", "30");
-  expect((await asked(4)).at(-1)?.[4]).toEqual({ sizing: { risk_pct: 2, most_pct: 30, total_pct: 5 } });
+  expect((await asked(4)).at(-1)?.[4]).toEqual({ sizing: { risk_pct: 2, most_pct: 30, total_pct: 5, stop_pct: 5 } });
   await click("Put back position size");
   expect((await asked(5)).at(-1)?.[4]).toEqual({});
   await waitFor(() => expect(statistics()).not.toContain("Before"));
@@ -125,7 +125,7 @@ it("says which limit holds the trades back, and when a change made no difference
 it("goes by what holds most of the trades back", async () => {
   const { api } = await open();
   const { backtest } = api;
-  const held_back: HeldBack[] = [{ by: ["risk"], signals: 1 }, { by: ["risk", "most"], signals: 80 }, { by: ["total", "account"], signals: 19 }];
+  const held_back: HeldBack[] = [{ by: ["risk"], signals: 1, asks_pct: 12.5 }, { by: ["risk", "most"], signals: 80, asks_pct: 12.5 }, { by: ["total", "account"], signals: 19, asks_pct: 12.5 }];
   api.backtest = async (...of) => ({ ...(await backtest(...of)), held_back: structuredClone(held_back) });
   await click("Run backtest");
   const inputs = screen.getByRole("complementary", { name: "Inputs" });
@@ -134,6 +134,48 @@ it("goes by what holds most of the trades back", async () => {
   held_back[0]!.signals = 81;
   await click("Run backtest");
   await waitFor(() => expect(inputs.textContent).toContain("Holds back 81 of 180 trades by itself."));
+});
+
+it("offers the largest position that more risk needs, and changes it only when asked", async () => {
+  const { asked } = await open();
+  await type("Risk per trade %", "3");
+  await asked(3);
+  const capped = (await screen.findByText("Capped.")).parentElement!;
+  expect(capped.textContent).toMatch(/3% risk needs a position of about 37.5%, but Largest position is 20%/);
+  expect(field("Largest position %").value).toBe("20");
+  await click("Set Largest to 37.5%");
+  expect((await asked(4)).at(-1)?.[4]).toMatchObject({ sizing: { risk_pct: 3, most_pct: 37.5 } });
+  await waitFor(() => expect(screen.queryByText("Capped.")).toBeNull());
+  // It never offers more than half of the account.
+  await type("Risk per trade %", "9");
+  await asked(5);
+  expect((await screen.findByText("Capped.")).parentElement!.textContent).toContain("more than the whole account");
+  expect(screen.queryByRole("button", { name: /Set Largest/ })).toBeNull();
+});
+
+it("says which trades got the default stop, and tests another one", async () => {
+  const { api, asked } = await open();
+  const inputs = screen.getByRole("complementary", { name: "Inputs" });
+  expect(inputs.textContent).toContain("Not used: the strategy sets its own stops.");
+  const { backtest } = api;
+  api.backtest = async (...of) => ({ ...(await backtest(...of)), default_stops: 1 });
+  await type("Default stop %", "8");
+  expect((await asked(3))[1]?.[4]).toMatchObject({ sizing: { risk_pct: 1, stop_pct: 8 } });
+  await waitFor(() => expect(inputs.textContent).toContain("Used for every trade: the strategy gives it no stop."));
+});
+
+it("tests shorts where they are off, says why there are none, and saves it for that instrument alone", async () => {
+  const { api, asked } = await open();
+  expect(screen.getByText("Off for AAPL, so shorts are left out there.")).toBeTruthy();
+  await choose("Allow shorts", "on");
+  expect((await asked(3)).slice(1).map((of) => of[4].short)).toEqual([true, undefined]);
+  await waitFor(() => expect(screen.queryByText(/so shorts are left out/)).toBeNull());
+  await click("Save shorts");
+  await waitFor(async () => expect((await api.settings()).instruments.map((i) => i.short ?? null)).toEqual([true, null, null]));
+  const { backtest } = api;
+  api.backtest = async (...of) => ({ ...(await backtest(...of)), goes_short: false });
+  await click("Run backtest");
+  expect((await screen.findByText("No shorts to test.")).parentElement!.textContent).toContain("This strategy never goes short");
 });
 
 it("waits for a number to be there", async () => {

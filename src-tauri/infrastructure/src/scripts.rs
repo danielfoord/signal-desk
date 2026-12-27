@@ -467,6 +467,7 @@ mod tests {
         code::{built_in, written},
         market::Symbol,
         rules::{Bias, Comparison, Condition, Pullback, Rules, Sides, presets},
+        sizing::Sizing,
         strategy::{Plan, Strategy},
     };
 
@@ -494,7 +495,8 @@ mod tests {
             let differs = native.iter().zip(&run.stances).position(|(a, b)| a != b);
             assert_eq!(differs, None, "{} on {symbol} {timeframe:?}, shorts {can_short}\n{code}", rules.name);
             // So is the stop of each position it opens.
-            let stops = Plan::from(rules).stops(&series, timeframe, can_short);
+            let no_default = Sizing { stop_pct: 0.0, ..Sizing::default() };
+            let stops = Plan::from(rules).decide(&series, timeframe, can_short, &no_default).stops;
             for i in (1..series.len()).filter(|&i| native[i] != native[i - 1] && native[i] != Stance::Flat) {
                 let near = match (stops[i], run.stops[i]) {
                     (Some(a), Some(b)) => (a - b).abs() < 1e-6 * a,

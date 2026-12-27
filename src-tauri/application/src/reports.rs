@@ -50,6 +50,8 @@ pub struct Terms {
     /// The costs of every instrument in the test.
     pub cost_bps: Option<f64>,
     pub financing_bps: Option<f64>,
+    /// Whether every instrument in the test may go short.
+    pub short: Option<bool>,
 }
 
 impl Terms {
@@ -58,7 +60,8 @@ impl Terms {
         settings.funds = self.funds.unwrap_or(settings.funds);
         settings.strategy = self.built_in.unwrap_or(settings.strategy);
         settings.rotation.cost_bps = self.cost_bps.unwrap_or(settings.rotation.cost_bps);
-        for Instrument { costs, .. } in &mut settings.instruments {
+        for Instrument { costs, short, .. } in &mut settings.instruments {
+            *short = self.short.or(*short);
             costs.cost_bps = self.cost_bps.unwrap_or(costs.cost_bps);
             costs.financing_bps = self.financing_bps.unwrap_or(costs.financing_bps);
         }
@@ -143,7 +146,7 @@ impl Desk {
         let candles = series.candles();
         let rsi = plan.rsi(&series);
         let atr = indicators::atr(candles, 14).last().copied().flatten();
-        let stances = plan.stances(&series, timeframe, instrument.can_short());
+        let stances = plan.decide(&series, timeframe, instrument.can_short(), &settings.sizing).stances;
         let from = candles.len().saturating_sub(ON_CHART);
         let marks = (from.max(1)..candles.len())
             .filter(|&i| stances[i] != stances[i - 1])
@@ -178,7 +181,7 @@ impl Desk {
             timeframe: timeframe.name(),
             candles: candles[from..].to_vec(),
             strategy: plan.name().to_owned(),
-            rule: plan.sentences(instrument.can_short()),
+            rule: plan.sentences(instrument.can_short(), &settings.sizing),
             unfit: plan.fits(timeframe, instrument.class).err().map(|e| e.to_string()).or(fault),
             caveat: plan.caveat(&series),
             lines: plan.lines(&series).into_iter().map(|l| Line { values: l.values[from..].to_vec(), ..l }).collect(),
@@ -212,7 +215,8 @@ impl Desk {
         let report = backtest::run(series, plan, instrument, timeframe, from, &settings.sizing, &settings.funds);
         Ok(BacktestView {
             strategy: plan.name().to_owned(),
-            rule: plan.sentences(instrument.can_short()),
+            rule: plan.sentences(instrument.can_short(), &settings.sizing),
+            goes_short: plan.goes_short(),
             caveat: plan.caveat(series),
             sizing: settings.sizing,
             report,
@@ -252,6 +256,7 @@ impl Desk {
             Group::Rotation => {
                 let funds = settings.rotation.symbols.iter().map(|s| {
                     let mut fund = Self::fund(s, settings.rotation.cost_bps);
+                    fund.short = terms.short;
                     fund.costs.financing_bps = terms.financing_bps.unwrap_or(fund.costs.financing_bps);
                     fund
                 });
@@ -297,7 +302,8 @@ impl Desk {
         let can_short = instruments.iter().any(Instrument::can_short);
         Ok(TogetherView {
             strategy: one_for_all.map(|plan| plan.name().to_owned()),
-            rule: one_for_all.map(|plan| plan.sentences(can_short)).unwrap_or_default(),
+            rule: one_for_all.map(|plan| plan.sentences(can_short, &settings.sizing)).unwrap_or_default(),
+            goes_short: members.iter().any(|m| m.plan.goes_short()),
             sizing: settings.sizing,
             members: taking_part,
             left_out,
@@ -340,6 +346,7 @@ impl Desk {
 mod tests {
     use super::*;
     use crate::fakes::{World, desk};
+    use signaldesk_domain::market::AssetClass;
 
     fn symbol() -> Symbol {
         Symbol::new("AAPL").unwrap()
@@ -408,8 +415,12 @@ mod tests {
         settings.instruments[3].strategy = Some(within_the_day.name.clone());
         settings.strategies = vec![rules.clone(), within_the_day];
         desk.save_settings(&settings).unwrap();
-        let view = desk.backtest_together(Group::Watchlist(Timeframe::D1), None, Tested::Followed, &Terms::default()).unwrap();
-        // The built-in rule names no stop, so the others have no size.
+        let tested = |terms: Terms| desk.backtest_together(Group::Watchlist(Timeframe::D1), None, Tested::Followed, &terms).unwrap();
+        // The built-in rule names no stop. The default one gives the others their size, and without it they have none.
+        let view = tested(Terms::default());
+        assert_eq!((view.members.len(), view.left_out.len()), (3, 1));
+        assert!(view.report.default_stops > 0 && view.goes_short);
+        let view = tested(Terms { sizing: Some(Sizing { stop_pct: 0.0, ..Sizing::default() }), ..Terms::default() });
         assert_eq!(view.members.iter().map(|m| m.strategy.as_str()).collect::<Vec<_>>(), [rules.name.as_str()]);
         assert_eq!((view.strategy, view.left_out.len(), view.report.stats.is_some()), (None, 3, true));
         assert!(view.left_out[0].why.contains("without a stop"));
@@ -446,7 +457,7 @@ mod tests {
         let tested = |terms: Terms| desk.backtest(&symbol(), Timeframe::D1, None, Tested::Own(&rules), &terms).unwrap();
         let total = |terms| tested(terms).report.stats.unwrap().total_return_pct;
         let usual = total(Terms::default());
-        let small = Sizing { risk_pct: 0.1, most_pct: 2.0, total_pct: 0.5 };
+        let small = Sizing { risk_pct: 0.1, most_pct: 2.0, total_pct: 0.5, ..Sizing::default() };
         let view = tested(Terms { sizing: Some(small), ..Terms::default() });
         assert_eq!(view.sizing, small);
         assert!(view.report.stats.unwrap().largest_position_pct <= 2.0);
@@ -472,6 +483,32 @@ mod tests {
         assert!(desk.strategy_code(None, Some(numbers)).unwrap().code.unwrap().contains("FAST = 5;"));
         desk.save_settings(&Settings { strategy: numbers, ..desk.settings().unwrap() }).unwrap();
         assert_eq!(tried.report.trades, tested(Terms::default()).report.trades);
+    }
+
+    #[test]
+    fn every_ready_made_strategy_can_be_tested() {
+        let (desk, _) = desk(World::sample());
+        let timeframe = |rules: &Rules| if rules.fits(Timeframe::D1, AssetClass::Forex).is_ok() { Timeframe::D1 } else { Timeframe::M15 };
+        let forex = Symbol::new("EUR/USD").unwrap();
+        for rules in &signaldesk_domain::rules::presets() {
+            let view = desk.backtest(&forex, timeframe(rules), None, Tested::Own(rules), &Terms::default()).unwrap();
+            assert_eq!((view.report.without_stop, view.report.stats.is_some()), (0, true), "{}", rules.name);
+        }
+        assert!(desk.backtest(&forex, Timeframe::D1, None, Tested::BuiltIn, &Terms::default()).unwrap().report.stats.is_some());
+    }
+
+    #[test]
+    fn a_test_can_allow_shorts_or_not() {
+        let (desk, _) = desk(World::sample());
+        let shorts = |short| {
+            let view = desk.backtest(&symbol(), Timeframe::D1, None, Tested::BuiltIn, &Terms { short, ..Terms::default() }).unwrap();
+            assert!(view.goes_short);
+            view.report.trades.iter().filter(|t| t.side == Stance::Short).count()
+        };
+        // A stock may not go short until the user says so.
+        assert_eq!((shorts(None), shorts(Some(false))), (0, 0));
+        assert!(shorts(Some(true)) > 0);
+        assert_eq!(desk.settings().unwrap().instruments[0].short, None);
     }
 
     #[test]

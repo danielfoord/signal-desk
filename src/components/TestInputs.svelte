@@ -5,15 +5,17 @@
   import NumberField from "./NumberField.svelte";
 
   // `costs` are those of the settings, unless each instrument has its own.
-  let { desk, rules, own, costs, held, unsized, onchange, onedit, savecosts }: {
+  let { desk, rules, own, costs, result, instrument, shortless, onchange, onedit, savecosts }: {
     desk: Desk;
     rules: T.Rules | null;
     own: boolean;
     costs: Pick<T.Instrument, "cost_bps" | "financing_bps"> | null;
-    /** What held the trades of the last test back. */
-    held: T.HeldBack[] | null;
-    /** Its positions had no stop, so they had no size. */
-    unsized: boolean;
+    /** The last test. */
+    result: T.Backtest | T.Together | null;
+    /** The only one tested. Null is several. */
+    instrument: T.Instrument | null;
+    /** Those tested that may not go short. */
+    shortless: string[];
     /** Something was changed, put back or saved. */
     onchange: () => void;
     onedit: (rules: T.Rules) => void;
@@ -23,6 +25,9 @@
   const trial = $derived(desk.trial!);
   const settings = $derived(desk.settings!);
   const busy = $derived(desk.busy !== "");
+  const held = $derived(result?.stats ? result.held_back : null);
+  /** Its positions had no stop, so they had no size. */
+  const unsized = $derived(result !== null && !result.stats && !("members" in result));
   const tried = $derived(desk.tried);
   const saved = $derived(desk.strategy(tried));
   const inputs = $derived(rules ? inputsOf(rules) : []);
@@ -35,6 +40,7 @@
     strategy: trial.edited[tried] !== undefined || (!rules && !own && trial.terms.built_in !== undefined),
     funds: trial.terms.funds !== undefined,
     sizing: trial.terms.sizing !== undefined,
+    shorts: trial.terms.short !== undefined,
     costs: trial.terms.cost_bps !== undefined || trial.terms.financing_bps !== undefined,
   });
   const followers = $derived(tried && !own ? settings.instruments.filter((i) => i.strategy === tried).map((i) => i.symbol) : []);
@@ -50,6 +56,15 @@
     ["total_pct", "total", "Risk of all positions", "What all open positions together lose at their stops. They never use more than the account"],
   ];
   const signals = $derived((held ?? []).reduce((sum, h) => sum + h.signals, 0));
+
+  /** The largest position that is offered as a way out. More of the account in one trade is no advice to give. */
+  const OFFERED = 50;
+  /** Where the largest position alone holds most trades back, more risk changes nothing. What it would take is said in numbers. */
+  const capped = $derived.by(() => {
+    const most = held?.length ? held.reduce((a, b) => (b.signals > a.signals ? b : a)) : null;
+    return most && most.by.length === 1 && most.by[0] === "most" ? { risk: result!.sizing.risk_pct, most: result!.sizing.most_pct, asks: Math.round(most.asks_pct * 10) / 10 } : null;
+  });
+  const lent = $derived(result?.stats ? result.default_stops : 0);
 
   /** What a limit does in this test. The smallest one counts, so raising another changes nothing, and without this that looks broken. */
   function does(limit: T.Limit): string {
@@ -76,6 +91,12 @@
     else Object.assign(trial.terms, { [what]: next });
     onchange();
   }
+  function setShort(value: string) {
+    const usual = instrument ? (instrument.short ?? instrument.class !== "stock") : undefined;
+    if (value === "" || (value === "on") === usual) delete trial.terms.short;
+    else trial.terms.short = value === "on";
+    onchange();
+  }
   function setCost(key: "cost_bps" | "financing_bps", value: number) {
     if (value === costs?.[key]) delete trial.terms[key];
     else trial.terms[key] = value;
@@ -86,7 +107,8 @@
     if (what === "strategy") {
       delete trial.edited[tried];
       if (!tried) delete trial.terms.built_in;
-    } else if (what !== "costs") delete trial.terms[what];
+    } else if (what === "shorts") delete trial.terms.short;
+    else if (what !== "costs") delete trial.terms[what];
     else {
       delete trial.terms.cost_bps;
       delete trial.terms.financing_bps;
@@ -111,6 +133,10 @@
       const next = $state.snapshot(built_in);
       if (!(await desk.keep((settings) => (settings.strategy = next)))) return;
       delete trial.terms.built_in;
+    } else if (what === "shorts") {
+      const next = trial.terms.short;
+      if (!(await desk.keep((settings) => settings.instruments.forEach((i) => { if (i.symbol === instrument?.symbol) i.short = next; })))) return;
+      delete trial.terms.short;
     } else if (what !== "costs") {
       const next = $state.snapshot({ funds, sizing }[what]);
       if (!(await desk.keep((settings) => Object.assign(settings, { [what]: next })))) return;
@@ -177,10 +203,36 @@
   <div class="box">
     {#each LIMITS as [key, limit, name, hint] (key)}
       {@render field(`${name} %`, hint, sizing[key], usual.sizing[key], key === "risk_pct" ? 0.25 : 1, (value) => set("sizing", key, value))}
-      {#if does(limit)}<p class="muted does">{does(limit)}</p>{/if}
+      {#if limit === "risk" && capped}
+        <p class="does" role="status">
+          <strong>Capped.</strong>
+          {#if capped.asks <= OFFERED}
+            {capped.risk}% risk needs a position of about {capped.asks}%, but Largest position is {capped.most}%.
+            <button disabled={busy} onclick={() => set("sizing", "most_pct", capped.asks)}>Set Largest to {capped.asks}%</button>
+          {:else}
+            The stops are so close that {capped.risk}% risk needs {capped.asks > 100 ? "more than the whole account" : `about ${capped.asks}% of the account`} in one trade. Largest position stops it at {capped.most}%.
+          {/if}
+        </p>
+      {:else if does(limit)}<p class="muted does">{does(limit)}</p>{/if}
     {/each}
-    {#if unsized}<p class="does" role="status"><strong>These do nothing in this test.</strong> Its positions have no stop, and without one there is nothing to work out a size from. Give the strategy a stop first.</p>
-    {:else if signals}<p class="muted">The smallest of the three sets the size of a trade.</p>{/if}
+    {#if signals}<p class="muted does">The smallest of the three sets the size of a trade.</p>{/if}
+    {@render field("Default stop %", "For a position whose strategy gives it no stop, in percent of the price. The app closes it at a close that far against it, in signals too. 0 is none", sizing.stop_pct, usual.sizing.stop_pct, 0.5, (value) => set("sizing", "stop_pct", value))}
+    {#if unsized}<p class="does" role="status"><strong>These do nothing in this test.</strong> Its positions have no stop, and without one there is nothing to work out a size from. Set the default stop above 0.</p>
+    {:else if lent}<p class="muted does">Used for {lent === signals ? "every trade" : `${lent} of ${signals} trades`}: the strategy gives {lent === 1 ? "it" : "them"} no stop.</p>
+    {:else if signals}<p class="muted does">Not used: the strategy sets its own stops.</p>{/if}
+  </div>
+  {@render head("Shorts", "shorts", instrument !== null)}
+  <div class="box">
+    <label class="field" title="Whether the test may open shorts. What borrowing shares costs isn't counted: add it under Overnight">
+      <span>Allow shorts</span>
+      <select value={trial.terms.short === undefined && !instrument ? "" : shortless.length ? "off" : "on"} onchange={(e) => setShort(e.currentTarget.value)}>
+        {#if !instrument}<option value="">As in Settings</option>{/if}
+        <option value="on">{instrument ? "On" : "On for all"}</option>
+        <option value="off">{instrument ? "Off" : "Off for all"}</option>
+      </select>
+    </label>
+    {#if result && !result.goes_short}<p class="does" role="status"><strong>No shorts to test.</strong> {own ? "None of these strategies ever goes" : "This strategy never goes"} short.</p>
+    {:else if result && shortless.length}<p class="does" role="status">Off for {shortless.join(", ")}, so shorts are left out there.</p>{/if}
   </div>
   {@render head("Costs", "costs", savecosts !== null)}
   <div class="box">
@@ -200,6 +252,7 @@
   .tall select { display: block; width: 100%; margin-top: 4px; }
   .was { display: block; }
   .does { margin: 0 0 8px; }
+  .does button { margin-top: 4px; }
   .part { margin: 8px 0 4px; }
   .do { display: flex; gap: 10px; }
   .note { padding: 0 10px; }

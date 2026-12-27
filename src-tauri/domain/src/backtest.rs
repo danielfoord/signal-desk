@@ -6,7 +6,7 @@ use crate::{
     DomainError,
     market::{Candle, Instrument, Series, Symbol, Timeframe},
     sizing::{Limit, Room, Size, Sizing},
-    strategy::{Plan, Stance},
+    strategy::{Decided, Plan, Stance},
 };
 use chrono::{Datelike, NaiveDateTime};
 use serde::{Deserialize, Serialize};
@@ -118,6 +118,8 @@ pub struct Report {
     pub balance: Vec<Balance>,
     /// What kept the positions from being larger, for every signal to open one.
     pub held_back: Vec<HeldBack>,
+    /// How many of those signals got the default stop, because the strategy gave none.
+    pub default_stops: usize,
 }
 
 /// The signals whose positions were held back by the same limits, also where that left nothing.
@@ -125,6 +127,8 @@ pub struct Report {
 pub struct HeldBack {
     pub by: Vec<Limit>,
     pub signals: usize,
+    /// The position that the risk of one trade alone would allow, for the middle one of them.
+    pub asks_pct: f64,
 }
 
 /// An instrument that shares the account, with the strategy it follows here.
@@ -193,6 +197,8 @@ struct Runner<'a> {
     candles: &'a [Candle],
     /// The stance and the size at each close.
     wanted: Vec<(Stance, Option<Size>)>,
+    /// Whether the position at each close has the default stop.
+    by_default: Vec<bool>,
     from: usize,
     /// The next candle.
     at: usize,
@@ -206,7 +212,19 @@ struct Runner<'a> {
 
 impl<'a> Runner<'a> {
     fn new(instrument: &'a Instrument, candles: &'a [Candle], wanted: Vec<(Stance, Option<Size>)>, from: usize) -> Self {
-        Self { instrument, candles, wanted, from, at: from, price: 0.0, said: Stance::Flat, position: None, no_room: 0 }.starting(from)
+        Self {
+            instrument,
+            candles,
+            wanted,
+            from,
+            at: from,
+            price: 0.0,
+            said: Stance::Flat,
+            position: None,
+            no_room: 0,
+            by_default: Vec::new(),
+        }
+        .starting(from)
     }
 
     fn starting(self, from: usize) -> Self {
@@ -216,12 +234,11 @@ impl<'a> Runner<'a> {
 
     fn of(member: Member<'a>, timeframe: Timeframe, sizing: &Sizing) -> Self {
         let Member { instrument, series, plan } = member;
-        let stances = plan.stances(series, timeframe, instrument.can_short());
-        let stops = plan.stops(series, timeframe, instrument.can_short());
+        let Decided { stances, stops, by_default } = plan.decide(series, timeframe, instrument.can_short(), sizing);
         let sized = series.candles().iter().zip(stances).zip(stops);
         // Sized at the close that decides, as a signal is.
         let wanted = sized.map(|((candle, stance), stop)| (stance, sizing.size(stance, candle.close, stop))).collect();
-        Self::new(instrument, series.candles(), wanted, plan.warm_up())
+        Self { by_default, ..Self::new(instrument, series.candles(), wanted, plan.warm_up()) }
     }
 
     fn times(&self) -> impl Iterator<Item = NaiveDateTime> {
@@ -335,7 +352,8 @@ struct Outcome {
     /// Steps with a position open.
     held: usize,
     in_use_pct: f64,
-    held_back: BTreeMap<Vec<Limit>, usize>,
+    held_back: BTreeMap<Vec<Limit>, Vec<f64>>,
+    default_stops: usize,
 }
 
 fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds: &Funds) -> Outcome {
@@ -384,7 +402,8 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
                 continue;
             }
             if let Some(size) = size {
-                *outcome.held_back.entry(sizing.held_by(size, room)).or_default() += 1;
+                outcome.held_back.entry(sizing.held_by(size, room)).or_default().push(sizing.asks(size));
+                outcome.default_stops += usize::from(r.by_default.get(r.at - 1) == Some(&true));
             }
             let size = size.map(|s| s.within(room));
             if size.is_some_and(|s| s.position_pct == 0.0) {
@@ -468,8 +487,21 @@ fn room(runners: &[Runner], worth: f64, sizing: &Sizing) -> Room {
 impl Outcome {
     /// `per_year` turns the number of steps into how many of them make a year.
     fn report(self, per_year: impl Fn(f64) -> f64) -> Report {
-        let Self { returns, trades, curve, balance, growth, hold_pct, hold_returns, hold_drawdown, max_drawdown, held, held_back, .. } =
-            self;
+        let Self {
+            returns,
+            trades,
+            curve,
+            balance,
+            growth,
+            hold_pct,
+            hold_returns,
+            hold_drawdown,
+            max_drawdown,
+            held,
+            held_back,
+            default_stops,
+            ..
+        } = self;
         if returns.is_empty() {
             return Report::default();
         }
@@ -487,7 +519,13 @@ impl Outcome {
         let wins = done.iter().filter(|pct| **pct > 0.0).count();
         let gains: f64 = done.iter().map(|pct| pct.max(0.0)).sum();
         let losses: f64 = done.iter().map(|pct| (-pct).max(0.0)).sum();
-        let held_back = held_back.into_iter().map(|(by, signals)| HeldBack { by, signals }).collect();
+        let held_back = held_back
+            .into_iter()
+            .map(|(by, mut asked)| {
+                asked.sort_by(f64::total_cmp);
+                HeldBack { by, signals: asked.len(), asks_pct: asked[asked.len() / 2] }
+            })
+            .collect();
         let stats = Stats {
             bars: returns.len(),
             total_return_pct: (growth - 1.0) * 100.0,
@@ -506,7 +544,7 @@ impl Outcome {
             worst_loss_pct: done.iter().fold(0.0, |worst, pct| worst.max(-pct)),
             largest_position_pct: trades.iter().filter_map(|t| t.size).fold(0.0, |most, s| most.max(s.position_pct)),
         };
-        Report { stats: Some(stats), without_stop, trades, curve, balance, held_back }
+        Report { stats: Some(stats), without_stop, trades, curve, balance, held_back, default_stops }
     }
 }
 
@@ -658,14 +696,21 @@ mod tests {
     fn a_strategys_stop_sizes_its_trades() {
         use crate::rules::{Comparison, Condition, Operand, Rules};
         let above = Condition { left: Operand::Close, is: Comparison::Above, right: Operand::Number { value: 1.0 } };
-        let s = bars(&[(100.0, 100.0), (100.0, 100.0), (100.0, 90.0), (89.0, 89.0)]);
+        let s = bars(&[(100.0, 100.0), (100.0, 100.0), (100.0, 89.9), (89.0, 89.0)]);
         let of = |stop_pct| Rules { name: "R".into(), open_long: vec![above], stop_pct, ..Rules::default() };
-        let tested =
-            |stop_pct| run(&s, Plan::from(&of(stop_pct)), &instrument(0.0, 0.0), Timeframe::D1, 1, &Sizing::default(), &Funds::default());
+        let with = |stop_pct, by_default| {
+            let sizing = Sizing { stop_pct: by_default, ..Sizing::default() };
+            run(&s, Plan::from(&of(stop_pct)), &instrument(0.0, 0.0), Timeframe::D1, 1, &sizing, &Funds::default())
+        };
+        let tested = |stop_pct| with(stop_pct, 0.0);
         // 1% of the account at a stop 10% away is a tenth of it. The next open is past the stop, so it loses more than 1%.
         let r = tested(10.0);
         assert!(close(r.trades[0].size.unwrap().position_pct, 10.0) && close(r.trades[0].account_pct.unwrap(), -1.1), "{r:?}");
         assert_eq!(tested(0.0).without_stop, 1);
+        // The default stop does the same for a strategy that has none, and leaves alone one that has its own.
+        let lent = with(0.0, 10.0);
+        assert_eq!((&lent.trades[0], lent.without_stop, lent.default_stops), (&r.trades[0], 0, 1));
+        assert_eq!(with(10.0, 3.0), r);
     }
 
     #[test]
@@ -713,6 +758,8 @@ mod tests {
         );
     }
 
+    const NO_DEFAULT: Sizing = Sizing { risk_pct: 1.0, most_pct: 20.0, total_pct: 5.0, stop_pct: 0.0 };
+
     /// Long from a close above 100 to one below it, with a stop so many percent away.
     fn above_100(stop_pct: f64) -> crate::rules::Rules {
         use crate::rules::{Comparison, Condition, Operand, Rules};
@@ -759,7 +806,7 @@ mod tests {
         // The next position doesn't get the stop of the one before.
         let ran = Run { stances: vec![Stance::Long, Stance::Flat, Stance::Long, Stance::Long, Stance::Long], ..ran };
         assert_eq!(
-            run(&s, Plan::Ran(&rules, &ran), &instrument(0.0, 0.0), Timeframe::D1, 3, &Sizing::default(), &Funds::default()).without_stop,
+            run(&s, Plan::Ran(&rules, &ran), &instrument(0.0, 0.0), Timeframe::D1, 3, &NO_DEFAULT, &Funds::default()).without_stop,
             1
         );
     }
@@ -816,7 +863,7 @@ mod tests {
         use Limit::{Account, Most, Risk, Total};
         let tested = |risk_pct, most_pct, total_pct, names: &[&'static str]| {
             let all: Vec<_> = names.iter().map(|name| (*name, &[99.0, 99.0, 101.0, 202.0][..], 5.0)).collect();
-            share_within(&Sizing { risk_pct, most_pct, total_pct }, &all, None).report
+            share_within(&Sizing { risk_pct, most_pct, total_pct, ..Sizing::default() }, &all, None).report
         };
         let held = |report: &Report| report.held_back.iter().map(|h| (h.by.clone(), h.signals)).collect::<Vec<_>>();
         let usual = tested(1.0, 20.0, 5.0, &["A"]);
@@ -873,11 +920,14 @@ mod tests {
     #[test]
     fn a_member_with_a_position_without_a_stop_stays_out_of_the_account() {
         let up: &[f64] = &[99.0, 99.0, 110.0, 110.0, 121.0];
-        let shared = share(&[("A", up, 0.0), ("B", up, 4.0)], None);
+        let shared = share_within(&NO_DEFAULT, &[("A", up, 0.0), ("B", up, 4.0)], None);
         assert_eq!((shared.parts[0].without_stop, shared.parts[0].trades), (1, 0));
         assert_eq!((shared.parts[1].without_stop, shared.parts[1].trades), (0, 1));
         assert!(shared.report.stats.is_some());
-        assert_eq!(share(&[("A", up, 0.0)], None).report, Report::default());
+        assert_eq!(share_within(&NO_DEFAULT, &[("A", up, 0.0)], None).report, Report::default());
+        // With the default stop it takes part.
+        let shared = share(&[("A", up, 0.0), ("B", up, 4.0)], None);
+        assert_eq!((shared.parts[0].without_stop, shared.parts[0].trades, shared.report.default_stops), (0, 1, 1));
     }
 
     #[test]

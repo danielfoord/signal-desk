@@ -64,6 +64,8 @@ pub struct BacktestView {
     /// The strategy that was tested, and what it does in words.
     pub strategy: String,
     pub rule: Vec<String>,
+    /// Whether it would open a short where that is allowed.
+    pub goes_short: bool,
     /// What to know about its figures on these candles.
     pub caveat: Option<&'static str>,
     /// The limits it was run with.
@@ -91,6 +93,8 @@ pub struct TogetherView {
     /// The strategy that all of them were tested with, and what it does in words. None if each followed its own.
     pub strategy: Option<String>,
     pub rule: Vec<String>,
+    /// Whether any of them would open a short where that is allowed.
+    pub goes_short: bool,
     pub sizing: Sizing,
     pub members: Vec<MemberView>,
     pub left_out: Vec<LeftOut>,

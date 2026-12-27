@@ -30,13 +30,14 @@ Claude gives its judgement and can only hold a new position back.
 | Blackout | The time around scheduled news when no new position is opened. |
 | Sentiment | Claude's reading of public news about an instrument, with links. |
 | Stop | The price at which a position is wrong. The strategy names it when the position opens, and closes the position itself. |
+| Default stop | The stop of a position whose strategy gives it none: 5% from the close that decides it, until the user says otherwise. The app closes the position at the first close at or past it, and opens none until the strategy wants something else. 0 is none. |
 | Risk | What a position loses at its stop, in percent of the account. A price that jumps past the stop loses more. |
 | Size | How much of the account a position may use: the risk divided by the distance to the stop, up to the largest position. |
 | Limit | What keeps a position from being larger: its risk, the largest position, the risk of all positions, or the account itself. The smallest counts, so raising one can change nothing. |
 | Room | What the open positions leave for a new one: of the total risk, and of the account. |
 | Funds | The money a backtest is made with: what the account starts with, and what is paid in each month. |
 | First £1 | What £1 that was in the account from the start became. What is paid in later is no gain, so this isn't the profit on all that was paid in. |
-| Terms | What one backtest takes in place of the settings: sizes, funds, costs, or the built-in rule's numbers. It changes no signal until the user saves it. |
+| Terms | What one backtest takes in place of the settings: sizes, funds, costs, whether shorts are allowed, or the built-in rule's numbers. It changes no signal until the user saves it. |
 | Journal | Every signal made going forward. It is only added to. |
 | Scorecard | How journalled signals did, split by whether Claude agreed. |
 | Rotation | A few funds ranked once a month, of which the best are held in equal shares until the next. It is off until the user turns it on. |
@@ -52,7 +53,7 @@ Claude gives its judgement and can only hold a new position back.
 2. Claude and the news calendar can hold back a new position. Neither can block an exit.
 3. A candle that is still forming is never used.
 4. Backtests fill at the next bar's open and include costs. They leave out Claude and past blackouts.
-   Their figures are those of the whole account, with every position sized by its stop. If any had no stop there are none.
+   Their figures are those of the whole account, with every position sized by its stop. If any had no stop, because the default stop is 0, there are none.
    Gains stay in the account, so they compound. What is paid in is no gain, and waits in cash for the next position. Buying
    and holding gets the same payments on the same days. Exchange rates are left out.
 5. The scorecard judges only journalled signals. Nothing is backfilled.
@@ -67,6 +68,7 @@ Claude gives its judgement and can only hold a new position back.
     rotation was turned on counts from the next open.
 11. A position is sized so that its stop costs at most the risk of one trade, 1% of the account until the user says otherwise.
     It is never larger than the largest position, 20%, and nothing is borrowed. Without a stop it has no size.
+    Signals, charts and backtests all use the default stop alike.
 12. All open positions together risk at most the total, 5%, and never use more than the account. A new one gets what is
     left, in the order of the watchlist. This holds for signals and for a backtest of several instruments in one account. One of
     a single instrument has the account to itself.
@@ -84,11 +86,11 @@ Tests in both languages fail if a layer reaches the wrong way.
 
 A strategy can be exported as an MQL5 indicator with arrows and alerts. It places no trades. Its rules run in code that is
 translated from `domain/src/portable`, which the backtest runs too, so neither can be changed without the other.
-Strategies written in code can't be exported yet.
+Strategies written in code can't be exported yet, and the default stop isn't in the file: a strategy without a stop says so there.
 
 ## TradingView
 
 Any strategy, code included, can be exported as a Pine Script strategy for TradingView's strategy tester. It places simulated
 orders there and no real ones. Claude converts what decides the position. Everything else is fixed, in `strategy.pine`: orders fill
-at the next open, positions are sized by their stops, and averages start as they do here. What Claude wrote is refused if it orders, alerts, reads other data or
+at the next open, positions are sized by their stops, the default stop included, and averages start as they do here. What Claude wrote is refused if it orders, alerts, reads other data or
 changes what is fixed, but only TradingView can tell whether it compiles, and only the user whether it trades the same.

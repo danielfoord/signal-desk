@@ -9,6 +9,7 @@ use crate::{
     portable::ma_crossover::ma_crossover,
     rules::{Operand, Rules},
     session::Session,
+    sizing::Sizing,
 };
 use serde::{Deserialize, Serialize};
 
@@ -82,6 +83,45 @@ impl<'a> From<&'a Rules> for Plan<'a> {
     }
 }
 
+/// The positions to hold, decided at each candle's close, and where each is wrong.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Decided {
+    pub stances: Vec<Stance>,
+    /// The stop of a position that opens at each close. None where nothing says when it is wrong.
+    pub stops: Vec<Option<f64>>,
+    /// Whether the position held at each close has the default stop.
+    pub by_default: Vec<bool>,
+}
+
+impl Decided {
+    /// Gives each position that has no stop to limit its loss the default one, so many percent from the close that decides it.
+    /// It is out at the first close at or past that, and stays out until the strategy wants something else.
+    fn with_default_stop(mut self, closes: &[f64], pct: f64) -> Self {
+        self.by_default = vec![false; closes.len()];
+        if pct <= 0.0 {
+            return self;
+        }
+        let (mut wanted, mut given, mut out) = (Stance::Flat, None, false);
+        for (i, close) in closes.iter().enumerate() {
+            let (stance, stop) = (self.stances[i], self.stops[i]);
+            let left = |stop: f64| stance.sign() * (close - stop);
+            if stance != wanted {
+                (wanted, out) = (stance, false);
+                let limited = stop.is_some_and(|stop| left(stop) > 0.0);
+                given = (stance != Stance::Flat && !limited).then(|| close * (1.0 - stance.sign() * pct / 100.0));
+            }
+            let Some(stop) = given else { continue };
+            out |= left(stop) <= 0.0;
+            if out {
+                (self.stances[i], self.stops[i]) = (Stance::Flat, None);
+            } else {
+                (self.stops[i], self.by_default[i]) = (Some(stop), true);
+            }
+        }
+        self
+    }
+}
+
 /// An indicator of a strategy, for the chart. None where it isn't ready yet.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Line {
@@ -116,7 +156,41 @@ impl Plan<'_> {
     }
 
     /// What it does with an instrument that may go short or not, a sentence for each part.
-    pub fn sentences(&self, can_short: bool) -> Vec<String> {
+    pub fn sentences(&self, can_short: bool, sizing: &Sizing) -> Vec<String> {
+        let mut said = self.own_sentences(can_short);
+        if sizing.stop_pct > 0.0 && self.leaves_out_stops() {
+            said.push(format!(
+                "Where it gives a position no stop, your default one closes it: at a close {}% against it, until the next signal",
+                sizing.stop_pct
+            ));
+        }
+        said
+    }
+
+    /// Whether it opens positions without saying where they are wrong.
+    fn leaves_out_stops(&self) -> bool {
+        match self {
+            Self::BuiltIn(_) => true,
+            Self::Own(rules) => rules.code.is_none() && rules.pullback.is_none() && rules.stop_pct == 0.0,
+            Self::Ran(_, run) => {
+                let before = std::iter::once(&Stance::Flat).chain(&run.stances);
+                let opens = |(i, (before, stance)): (usize, (&Stance, &Stance))| {
+                    before != stance && *stance != Stance::Flat && run.stops.get(i).copied().flatten().is_none()
+                };
+                before.zip(&run.stances).enumerate().any(opens)
+            }
+        }
+    }
+
+    /// Whether it would open a short where that is allowed.
+    pub fn goes_short(&self) -> bool {
+        match self {
+            Self::BuiltIn(_) => true,
+            Self::Own(rules) | Self::Ran(rules, _) => rules.goes_short(),
+        }
+    }
+
+    fn own_sentences(&self, can_short: bool) -> Vec<String> {
         match self {
             Self::BuiltIn(s) => {
                 let otherwise = if can_short { "short" } else { "flat" };
@@ -159,7 +233,13 @@ impl Plan<'_> {
             .then_some("There is no volume in this instrument's data, so every candle counts the same in its VWAP")
     }
 
-    pub fn stances(&self, series: &Series, timeframe: Timeframe, can_short: bool) -> Vec<Stance> {
+    /// What to hold, with the default stop where the strategy gives none. A backtest, a chart and a signal all go by this.
+    pub fn decide(&self, series: &Series, timeframe: Timeframe, can_short: bool, sizing: &Sizing) -> Decided {
+        let (stances, stops) = (self.stances(series, timeframe, can_short), self.stops(series, timeframe, can_short));
+        Decided { stances, stops, by_default: Vec::new() }.with_default_stop(&series.closes(), sizing.stop_pct)
+    }
+
+    fn stances(&self, series: &Series, timeframe: Timeframe, can_short: bool) -> Vec<Stance> {
         match self {
             Self::BuiltIn(strategy) => strategy.stances(series, can_short),
             Self::Own(rules) => rules.stances(series, timeframe, can_short),
@@ -167,9 +247,9 @@ impl Plan<'_> {
         }
     }
 
-    /// The stop of a position that opens at each close. None where nothing says when it is wrong. One that is taken over later
-    /// has the stop that the code named when it opened.
-    pub fn stops(&self, series: &Series, timeframe: Timeframe, can_short: bool) -> Vec<Option<f64>> {
+    /// The strategy's own stop of a position that opens at each close. One that is taken over later has the stop that the code
+    /// named when it opened.
+    fn stops(&self, series: &Series, timeframe: Timeframe, can_short: bool) -> Vec<Option<f64>> {
         match self {
             Self::BuiltIn(_) => vec![None; series.len()],
             Self::Own(rules) => rules.decide(series, timeframe, can_short).1,
@@ -248,6 +328,54 @@ mod tests {
     use super::*;
     use crate::market::fixtures::{series, wave};
 
+    const NO_DEFAULT: Sizing = Sizing { risk_pct: 1.0, most_pct: 20.0, total_pct: 5.0, stop_pct: 0.0 };
+
+    #[test]
+    fn a_position_without_a_stop_gets_the_default_one_and_is_closed_by_it() {
+        use Stance::{Flat, Long, Short};
+        let decided = |stances: &[Stance], stops: &[Option<f64>], closes: &[f64], pct| {
+            Decided { stances: stances.to_vec(), stops: stops.to_vec(), by_default: vec![] }.with_default_stop(closes, pct)
+        };
+        // Out at the first close past it, and not in again when the price comes back: only a new signal opens another.
+        let wants = [Flat, Long, Long, Long, Long, Flat, Long, Short, Short];
+        let closes = [100.0, 100.0, 96.0, 95.0, 120.0, 120.0, 200.0, 100.0, 106.0];
+        let got = decided(&wants, &[None; 9], &closes, 5.0);
+        assert_eq!(got.stances, [Flat, Long, Long, Flat, Flat, Flat, Long, Short, Flat]);
+        assert_eq!(got.stops, [None, Some(95.0), Some(95.0), None, None, None, Some(190.0), Some(105.0), None]);
+        assert_eq!(got.by_default, [false, true, true, false, false, false, true, true, false]);
+        // A stop of its own stays, and what is past it is the strategy's to close. One that limits nothing is none.
+        let own = decided(&[Long, Long], &[Some(90.0), Some(90.0)], &[100.0, 80.0], 5.0);
+        assert_eq!((own.stances, own.by_default), (vec![Long, Long], vec![false, false]));
+        assert_eq!(decided(&[Long], &[Some(101.0)], &[100.0], 5.0).stops, [Some(95.0)]);
+        // 0 is none.
+        assert_eq!(decided(&wants, &[None; 9], &closes, 0.0).stances, wants);
+    }
+
+    #[test]
+    fn a_later_candle_never_changes_what_the_default_stop_did() {
+        let all = wave(150);
+        let decide = |s: &Series| Plan::from(&P).decide(s, Timeframe::D1, true, &Sizing { stop_pct: 1.0, ..NO_DEFAULT });
+        let full = decide(&all);
+        assert_ne!(full.stances, P.stances(&all, true));
+        for n in 1..150 {
+            let part = decide(&Series::new(all.candles()[..n].to_vec()));
+            assert_eq!((&part.stances[..], &part.stops[..]), (&full.stances[..n], &full.stops[..n]));
+        }
+    }
+
+    #[test]
+    fn a_strategy_that_gives_no_stop_says_so() {
+        let said =
+            |plan: Plan| plan.sentences(true, &Sizing::default()).last().unwrap().contains("your default one closes it: at a close 5%");
+        let presets = crate::rules::presets();
+        assert!(said(Plan::from(&P)));
+        for rules in &presets {
+            assert_eq!(said(Plan::from(rules)), rules.stop_pct == 0.0 && rules.pullback.is_none(), "{}", rules.name);
+        }
+        let run = |stop| Run { stances: vec![Stance::Flat, Stance::Long], stops: vec![None, stop], ..Run::default() };
+        assert!(said(Plan::Ran(&presets[0], &run(None))) && !said(Plan::Ran(&presets[0], &run(Some(1.0)))));
+    }
+
     const P: Strategy = Strategy { fast: 5, slow: 20, rsi_period: 14, rsi_max_long: 70.0, rsi_min_short: 30.0 };
 
     #[test]
@@ -270,16 +398,19 @@ mod tests {
     #[test]
     fn it_says_when_shorts_are_off() {
         let plan = Plan::from(&P);
-        assert_eq!(plan.sentences(true)[0], "Long while SMA(5) is above SMA(20), otherwise short");
-        assert_eq!(plan.sentences(false), ["Long while SMA(5) is above SMA(20), otherwise flat", "No new long above RSI(14) 70"]);
+        assert_eq!(plan.sentences(true, &NO_DEFAULT)[0], "Long while SMA(5) is above SMA(20), otherwise short");
+        assert_eq!(
+            plan.sentences(false, &NO_DEFAULT),
+            ["Long while SMA(5) is above SMA(20), otherwise flat", "No new long above RSI(14) 70"]
+        );
         let breakout = &crate::rules::presets()[0];
         let own = Plan::from(breakout);
-        assert_eq!(own.sentences(true), breakout.sentences());
-        assert!(own.sentences(false).last().unwrap().starts_with("Shorts are off for this instrument"));
+        assert_eq!(own.sentences(true, &NO_DEFAULT), breakout.sentences());
+        assert!(own.sentences(false, &NO_DEFAULT).last().unwrap().starts_with("Shorts are off for this instrument"));
         let long_only = Rules { open_short: vec![], ..breakout.clone() };
-        assert_eq!(Plan::from(&long_only).sentences(false), long_only.sentences());
+        assert_eq!(Plan::from(&long_only).sentences(false, &NO_DEFAULT), long_only.sentences());
         let glow = crate::rules::presets().into_iter().find(|p| p.pullback.is_some()).unwrap();
-        assert_eq!(Plan::from(&glow).sentences(false).len(), glow.sentences().len() + 1);
+        assert_eq!(Plan::from(&glow).sentences(false, &NO_DEFAULT).len(), glow.sentences().len() + 1);
     }
 
     #[test]
