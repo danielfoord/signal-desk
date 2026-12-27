@@ -87,8 +87,17 @@ pub fn script(rules: &Rules, decision: &str, sizing: &Sizing) -> String {
     let mut rest = template.as_str();
     let mut text = String::new();
     let (risk, most) = (format!("{:?}", sizing.risk_pct), format!("{:?}", sizing.most_pct));
+    let default_stop = format!("{:?}", sizing.stop_pct);
     let decision = decision.trim_matches('\n').trim_end();
-    for (place, value) in [("{ABOUT}", about.as_str()), ("{NAME}", &name), ("{RISK}", &risk), ("{MOST}", &most), ("{DECISION}", decision)] {
+    let given = [
+        ("{ABOUT}", about.as_str()),
+        ("{NAME}", &name),
+        ("{RISK}", &risk),
+        ("{MOST}", &most),
+        ("{DEFAULT_STOP}", &default_stop),
+        ("{DECISION}", decision),
+    ];
+    for (place, value) in given {
         let (before, after) = rest.split_once(place).expect("a place to fill in");
         text += before;
         text += value;
@@ -134,6 +143,7 @@ mod tests {
         assert!(text.contains("strategy(\"A \\\"{DECISION}\\\" \\\\\", overlay"));
         assert!(text.contains("\n\nif close > open\n    target := LONG // {NAME}\n\n// ---- Orders"));
         assert!(text.contains("input.float(0.5, \"Risk") && text.contains("input.float(20.0, \"Largest"));
+        assert!(text.contains("input.float(5.0, \"Default stop"));
         assert!(!text.contains("{ABOUT}"));
     }
 }

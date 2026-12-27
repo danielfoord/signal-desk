@@ -5,7 +5,7 @@ use crate::{
     market::{Instrument, Series, Symbol, Timeframe},
     review::{Review, Verdict},
     sizing::{Room, Size, Sizing},
-    strategy::{Plan, Stance},
+    strategy::{Decided, Plan, Stance},
 };
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
@@ -71,9 +71,9 @@ impl Proposal {
         let (Some(last), true) = (series.last(), series.len() >= needed) else {
             return Err(DomainError::NotEnoughCandles { needed, have: series.len() });
         };
-        let stances = plan.stances(series, timeframe, instrument.can_short());
+        let Decided { stances, mut stops, .. } = plan.decide(series, timeframe, instrument.can_short(), sizing);
         let (previous, stance) = (stances[stances.len() - 2], stances[stances.len() - 1]);
-        let stop = plan.stops(series, timeframe, instrument.can_short()).pop().flatten();
+        let stop = stops.pop().flatten();
         let size = if stance == previous { None } else { sizing.size(stance, last.close, stop) };
         Ok(Self { symbol: instrument.symbol.clone(), timeframe, time: last.time, close: last.close, previous, stance, size })
     }

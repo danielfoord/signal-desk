@@ -20,7 +20,10 @@ pub fn indicator(rules: &Rules) -> String {
     let t = rules.table();
     let (whole, number) = (|n: &i32| n.to_string(), |n: &f64| format!("{n:?}"));
     let period = |n: &usize| n.to_string();
-    let about = [rules.name.clone()].into_iter().chain(rules.sentences()).map(|line| format!("// {line}\n")).collect::<String>();
+    let bare = rules.stop_pct == 0.0 && rules.pullback.is_none();
+    let without = bare.then(|| "It has no stop of its own. The default stop that SignalDesk gives it isn't in this file".to_owned());
+    let about =
+        [rules.name.clone()].into_iter().chain(rules.sentences()).chain(without).map(|line| format!("// {line}\n")).collect::<String>();
     // The words come last, so that nothing in a name is taken for a place to fill in.
     let pullback = rules.pullback.unwrap_or_default();
     let decide = if rules.pullback.is_some() { PULLBACK } else { CONDITIONS };

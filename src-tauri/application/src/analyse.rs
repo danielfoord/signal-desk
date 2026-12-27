@@ -15,7 +15,7 @@ use signaldesk_domain::{
     settings::Settings,
     signal::{Action, Proposal, Signal},
     sizing::{Room, Size, Sizing},
-    strategy::{Plan, Stance},
+    strategy::{Decided, Plan, Stance},
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -48,7 +48,7 @@ pub(crate) fn snapshot(plan: Plan, instrument: &Instrument, series: &Series, tim
     let candles = series.candles();
     let last = series.last()?;
     let i = candles.len() - 1;
-    let stances = plan.stances(series, timeframe, instrument.can_short());
+    let stances = plan.decide(series, timeframe, instrument.can_short(), sizing).stances;
     let recent = backtest::run(series, plan, instrument, timeframe, candles.len() * 7 / 10, sizing, &Funds::default());
     Some(Snapshot {
         symbol: instrument.symbol.to_string(),
@@ -57,7 +57,7 @@ pub(crate) fn snapshot(plan: Plan, instrument: &Instrument, series: &Series, tim
         rule_previous: stances[i.saturating_sub(1)],
         rule_target: stances[i],
         close: last.close,
-        rule: plan.sentences(instrument.can_short()),
+        rule: plan.sentences(instrument.can_short(), sizing),
         indicators: plan.lines(series).into_iter().map(|l| (l.name, l.values[i])).collect(),
         rsi: plan.rsi(series)[i],
         atr_14: indicators::atr(candles, 14)[i],
@@ -113,7 +113,7 @@ impl Desk {
         let plan = settings.plan(instrument);
         let run = self.run_code(plan, instrument, &series, timeframe)?;
         let plan = plan.after(run.as_ref());
-        let stances = plan.stances(&series, timeframe, instrument.can_short());
+        let Decided { stances, stops, .. } = plan.decide(&series, timeframe, instrument.can_short(), &settings.sizing);
         // Where the stance it still has began. One that changes now is another matter.
         let Some(opened) = (1..stances.len()).rev().find(|&i| stances[i] != stances[i - 1]).filter(|&i| i + 1 < stances.len()) else {
             return Ok(None);
@@ -123,8 +123,7 @@ impl Desk {
         if let Some(signal) = said.filter(|s| s.vetoed || s.held_for.is_some() || s.size.is_some()) {
             return Ok(signal.size.filter(|_| signal.opens()));
         }
-        let stop = plan.stops(&series, timeframe, instrument.can_short())[opened];
-        Ok(settings.sizing.size(stances[opened], candle.close, stop))
+        Ok(settings.sizing.size(stances[opened], candle.close, stops[opened]))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -331,10 +330,10 @@ mod tests {
     #[test]
     fn a_new_position_has_a_size_as_far_as_the_total_risk_allows() {
         let stopped = trend(10.0);
-        let sized = |total_pct, rules: Rules| {
+        let sized = |total_pct, stop_pct, rules: Rules| {
             let (desk, world) = desk(World::buying());
             let mut settings = desk.settings().unwrap();
-            settings.sizing.total_pct = total_pct;
+            settings.sizing = Sizing { total_pct, stop_pct, ..settings.sizing };
             for i in &mut settings.instruments {
                 i.strategy = Some(rules.name.clone());
             }
@@ -342,11 +341,14 @@ mod tests {
             world.put_settings(settings);
             desk.analyse(Timeframe::D1, false).unwrap().outcomes.into_iter().find(|o| o.signal.opens()).unwrap().signal
         };
-        let signal = sized(5.0, stopped.clone());
+        let signal = sized(5.0, 5.0, stopped.clone());
         let size = signal.size.unwrap();
         assert!((size.position_pct - 10.0).abs() < 1e-9 && (size.risk_pct - 1.0).abs() < 1e-9, "{size:?}");
         assert!(describe(&signal).contains("at most 10.0% of the account, which risks 1.00%"));
-        let bare = sized(5.0, Rules { stop_pct: 0.0, ..stopped });
+        // The default stop, half as far away, makes it twice as large.
+        let lent = sized(5.0, 5.0, trend(0.0)).size.unwrap();
+        assert!((lent.position_pct - 20.0).abs() < 1e-9 && (lent.stop - signal.close * 0.95).abs() < 1e-9, "{lent:?}");
+        let bare = sized(5.0, 0.0, trend(0.0));
         assert_eq!(bare.size, None);
         assert!(describe(&bare).contains("No stop, so no size"));
         let full = Signal { size: size.within(Room { risk_pct: 0.0, position_pct: 100.0 }).into(), ..signal };

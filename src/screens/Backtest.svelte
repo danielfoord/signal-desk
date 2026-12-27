@@ -93,6 +93,13 @@
   });
   const text = $derived(rules?.code ?? shown);
   const instrument = $derived(desk.settings?.instruments.find((i) => i.symbol === trial.symbol));
+  /** Those tested that may not go short. */
+  const shortless = $derived.by(() => {
+    if (trial.terms.short !== undefined) return trial.terms.short ? [] : [group ? "all" : trial.symbol];
+    if (group === "*rotation") return ["the rotation’s funds"];
+    const tested = group ? (desk.settings?.instruments ?? []) : instrument ? [instrument] : [];
+    return tested.filter((i) => !(i.short ?? i.class !== "stock")).map((i) => i.symbol);
+  });
   const costs = $derived(group === "*rotation" ? { cost_bps: desk.settings!.rotation.cost_bps, financing_bps: 0 } : group ? null : (instrument ?? null));
   const account = $derived(stats && result ? inMoney(result) : null);
   const was = $derived(before?.money);
@@ -238,7 +245,7 @@
     </label>
     <label class="cap">Strategy
       <select class="strategy" bind:value={trial.chosen} onchange={choose}>
-        <StrategyOptions {desk} own={group ? "What each one follows" : `What it follows: ${desk.followed(trial.symbol) || "Built-in trend rule"}`} />
+        <StrategyOptions {desk} own={group ? "What each one follows" : `What it follows: ${desk.followed(trial.symbol) || "Built-in trend rule"}`} minutes={minutesOf(trial.timeframe)} />
       </select>
     </label>
     <label class="cap">Timeframe
@@ -257,7 +264,7 @@
     <span class={["mono", { down: fault }]} aria-live="polite">{ran}</span>
   </div>
   <div class="columns">
-    <TestInputs {desk} {rules} {own} {costs} held={result?.held_back ?? null} unsized={result !== null && !result.stats && !together} onchange={soon} onedit={edit} savecosts={costsCanBeSaved ? saveCosts : null} />
+    <TestInputs {desk} {rules} {own} {costs} {result} instrument={group ? null : (instrument ?? null)} {shortless} onchange={soon} onedit={edit} savecosts={costsCanBeSaved ? saveCosts : null} />
     <div class="centre">
       {#if result?.stats}
         {#if account}
@@ -285,7 +292,7 @@
       {:else if result}
         <p class="none" role="status">
           <strong>No account figures.</strong>
-          {#if together}No instrument could take part. The list on the right says why.{:else}{unstopped(result.without_stop)}. Give every position a stop to see what the strategy does to your account.{/if}
+          {#if together}No instrument could take part. The list on the right says why.{:else}{unstopped(result.without_stop)}. Set Default stop % on the left above 0, or give the strategy a stop, to see what it does to your account.{/if}
         </p>
       {/if}
       <div class="tabs" role="tablist">

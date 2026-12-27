@@ -1003,8 +1003,11 @@ mod tests {
         let names: Vec<_> = lines.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(names, ["EMA(5)", "SMA(20)", "lowest low of the last 10 bars", "highest high of the last 10 bars"]);
         assert_eq!((lines[1].values[18], lines[1].values[19].is_some()), (None, true));
-        assert_eq!((plan.rsi_period(), plan.name(), plan.sentences(true).len()), (14, "Rich", 6));
-        assert_eq!(plan.sentences(true)[0], "Go long when EMA(5) is above SMA(20) and RSI(14) is below 70");
+        assert_eq!((plan.rsi_period(), plan.name(), plan.sentences(true, &crate::sizing::Sizing::default()).len()), (14, "Rich", 6));
+        assert_eq!(
+            plan.sentences(true, &crate::sizing::Sizing::default())[0],
+            "Go long when EMA(5) is above SMA(20) and RSI(14) is below 70"
+        );
     }
 
     #[test]

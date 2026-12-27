@@ -202,10 +202,12 @@ mod tests {
         let symbol = Symbol::new("AAPL").unwrap();
         let mut settings = desk.settings().unwrap();
         settings.strategies.push(coded("// Always long.\nLONG"));
+        // The default stop would close it, and it never gives another signal.
+        settings.sizing.stop_pct = 0.0;
         settings.instruments[0].strategy = Some("Coded".into());
         desk.save_settings(&settings).unwrap();
         let chart = desk.chart(&symbol, Timeframe::D1).unwrap();
-        assert_eq!((chart.strategy.as_str(), chart.rule, chart.unfit), ("Coded", vec!["Always long".to_owned()], None));
+        assert_eq!((chart.strategy.as_str(), chart.rule[0].as_str(), chart.unfit), ("Coded", "Always long", None));
         assert_eq!(chart.signal.unwrap().stance, Stance::Long);
         assert_eq!(desk.backtest(&symbol, Timeframe::D1, None, Tested::Followed, &Terms::default()).unwrap().report.trades.len(), 1);
         assert!(desk.watchlist().unwrap()[0].action.is_some());

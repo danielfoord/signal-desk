@@ -59,16 +59,23 @@ pub(crate) fn mentions(code: &str, words: &[&str]) -> bool {
         .any(|word| words.contains(&word))
 }
 
-/// The comment that code starts with, a sentence for each line.
+/// The comment that code starts with, a sentence for each line. One that goes on in the next line is put together again.
 pub(crate) fn about(code: &str) -> Vec<String> {
-    let said: Vec<String> = code
-        .lines()
-        .map(str::trim)
-        .take_while(|line| line.starts_with("//"))
-        .map(|line| line.trim_start_matches('/').trim().trim_end_matches('.').to_owned())
-        .filter(|line| !line.is_empty())
-        .take(12)
-        .collect();
+    let mut said: Vec<String> = Vec::new();
+    let comment = code.lines().map(str::trim).take_while(|line| line.starts_with("//"));
+    for line in comment.map(|line| line.trim_start_matches('/').trim()).filter(|line| !line.is_empty()) {
+        match said.last_mut() {
+            Some(before) if line.starts_with(char::is_lowercase) && !before.ends_with(['.', '!', '?']) => {
+                before.push(' ');
+                before.push_str(line);
+            }
+            _ => said.push(line.to_owned()),
+        }
+    }
+    said.truncate(12);
+    for sentence in &mut said {
+        sentence.truncate(sentence.trim_end_matches('.').len());
+    }
     if said.is_empty() { vec!["Decided by its own code".into()] } else { said }
 }
 
@@ -310,6 +317,10 @@ mod tests {
     #[test]
     fn a_strategy_is_described_by_the_comment_its_code_starts_with() {
         assert_eq!(about("// Buys dips.\n//\n// Sells rips.\nfn candle() {}\n// not this"), ["Buys dips", "Sells rips"]);
+        assert_eq!(
+            about("// Buys a cross up,\n// and sells a cross down.\n// Waits.\n"),
+            ["Buys a cross up, and sells a cross down", "Waits"]
+        );
         assert_eq!(about("fn candle() { FLAT }"), ["Decided by its own code"]);
         assert!(mentions("if x { SHORT }", &["SHORT"]) && !mentions("FLAT // not SHORT\nSHORTER", &["SHORT"]));
     }

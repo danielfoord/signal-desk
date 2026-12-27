@@ -179,7 +179,7 @@ describe("the window", () => {
     expect(screen.getByText(/1 position has no stop/)).toBeTruthy();
     await click("Backtest");
     expect((await screen.findByText("No account figures.")).parentElement!.textContent).toContain("3 positions have no stop");
-    expect(screen.getByText("These do nothing in this test.").parentElement!.textContent).toContain("Give the strategy a stop first");
+    expect(screen.getByText("These do nothing in this test.").parentElement!.textContent).toContain("Set the default stop above 0");
     expect(screen.queryByText("First £1 became")).toBeNull();
   });
 
@@ -258,7 +258,7 @@ describe("the window", () => {
     await fireEvent.input(await screen.findByLabelText("Risk per trade (%)"), { target: { value: "0.5" } });
     await click("Save changes");
     await screen.findByText("Saved.");
-    expect((await api.settings()).sizing).toEqual({ risk_pct: 0.5, most_pct: 20, total_pct: 5 });
+    expect((await api.settings()).sizing).toEqual({ risk_pct: 0.5, most_pct: 20, total_pct: 5, stop_pct: 5 });
   });
 
   it("saves settings and keys", async () => {

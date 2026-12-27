@@ -3,7 +3,7 @@
 use crate::{DomainError, strategy::Stance};
 use serde::{Deserialize, Serialize};
 
-/// The user's limits, all in percent of the account.
+/// The user's limits, in percent of the account, and the default stop.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Sizing {
@@ -13,11 +13,14 @@ pub struct Sizing {
     pub most_pct: f64,
     /// What all open positions together may lose at their stops.
     pub total_pct: f64,
+    /// The stop of a position whose strategy gives it none: this far from the close that decides it, in percent of that price.
+    /// 0 is no stop, and then such a position has no size.
+    pub stop_pct: f64,
 }
 
 impl Default for Sizing {
     fn default() -> Self {
-        Self { risk_pct: 1.0, most_pct: 20.0, total_pct: 5.0 }
+        Self { risk_pct: 1.0, most_pct: 20.0, total_pct: 5.0, stop_pct: 5.0 }
     }
 }
 
@@ -61,6 +64,11 @@ impl Sizing {
         stops_at.into_iter().filter(|(_, pct)| *pct <= least * NEAR + 1e-6).map(|(limit, _)| limit).collect()
     }
 
+    /// How large the risk of one trade alone would make a position of this size, with nothing else in its way.
+    pub fn asks(&self, size: Size) -> f64 {
+        self.risk_pct * size.position_pct / size.risk_pct
+    }
+
     pub fn validate(&self) -> Result<(), DomainError> {
         let fail = |why: &str| Err(DomainError::InvalidSettings(why.into()));
         if !(0.01..=10.0).contains(&self.risk_pct) {
@@ -71,6 +79,9 @@ impl Sizing {
         }
         if !(self.risk_pct..=100.0).contains(&self.total_pct) {
             return fail("the risk of all positions is at least that of one trade, and at most 100%");
+        }
+        if !(0.0..=50.0).contains(&self.stop_pct) {
+            return fail("the default stop runs from 0%, which is none, to 50%");
         }
         Ok(())
     }
@@ -202,6 +213,8 @@ mod tests {
             Sizing { most_pct: 101.0, ..good },
             Sizing { total_pct: 0.5, ..good },
             Sizing { risk_pct: f64::NAN, ..good },
+            Sizing { stop_pct: 51.0, ..good },
+            Sizing { stop_pct: -1.0, ..good },
         ] {
             assert!(bad.validate().is_err(), "{bad:?}");
         }
