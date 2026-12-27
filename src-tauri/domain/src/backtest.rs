@@ -5,12 +5,12 @@
 use crate::{
     DomainError,
     market::{Candle, Instrument, Series, Symbol, Timeframe},
-    sizing::{Room, Size, Sizing},
+    sizing::{Limit, Room, Size, Sizing},
     strategy::{Plan, Stance},
 };
 use chrono::{Datelike, NaiveDateTime};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The money in the account of a backtest. Gains stay in it, and every position is sized by what it is worth by then.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -116,6 +116,15 @@ pub struct Report {
     /// Empty without figures.
     pub curve: Vec<Point>,
     pub balance: Vec<Balance>,
+    /// What kept the positions from being larger, for every signal to open one.
+    pub held_back: Vec<HeldBack>,
+}
+
+/// The signals whose positions were held back by the same limits, also where that left nothing.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HeldBack {
+    pub by: Vec<Limit>,
+    pub signals: usize,
 }
 
 /// An instrument that shares the account, with the strategy it follows here.
@@ -326,6 +335,7 @@ struct Outcome {
     /// Steps with a position open.
     held: usize,
     in_use_pct: f64,
+    held_back: BTreeMap<Vec<Limit>, usize>,
 }
 
 fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds: &Funds) -> Outcome {
@@ -372,6 +382,9 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
             let (target, size) = r.wanted[r.at - 1];
             if std::mem::replace(&mut r.said, target) == target || target == Stance::Flat {
                 continue;
+            }
+            if let Some(size) = size {
+                *outcome.held_back.entry(sizing.held_by(size, room)).or_default() += 1;
             }
             let size = size.map(|s| s.within(room));
             if size.is_some_and(|s| s.position_pct == 0.0) {
@@ -455,7 +468,8 @@ fn room(runners: &[Runner], worth: f64, sizing: &Sizing) -> Room {
 impl Outcome {
     /// `per_year` turns the number of steps into how many of them make a year.
     fn report(self, per_year: impl Fn(f64) -> f64) -> Report {
-        let Self { returns, trades, curve, balance, growth, hold_pct, hold_returns, hold_drawdown, max_drawdown, held, .. } = self;
+        let Self { returns, trades, curve, balance, growth, hold_pct, hold_returns, hold_drawdown, max_drawdown, held, held_back, .. } =
+            self;
         if returns.is_empty() {
             return Report::default();
         }
@@ -473,6 +487,7 @@ impl Outcome {
         let wins = done.iter().filter(|pct| **pct > 0.0).count();
         let gains: f64 = done.iter().map(|pct| pct.max(0.0)).sum();
         let losses: f64 = done.iter().map(|pct| (-pct).max(0.0)).sum();
+        let held_back = held_back.into_iter().map(|(by, signals)| HeldBack { by, signals }).collect();
         let stats = Stats {
             bars: returns.len(),
             total_return_pct: (growth - 1.0) * 100.0,
@@ -491,7 +506,7 @@ impl Outcome {
             worst_loss_pct: done.iter().fold(0.0, |worst, pct| worst.max(-pct)),
             largest_position_pct: trades.iter().filter_map(|t| t.size).fold(0.0, |most, s| most.max(s.position_pct)),
         };
-        Report { stats: Some(stats), without_stop, trades, curve, balance }
+        Report { stats: Some(stats), without_stop, trades, curve, balance, held_back }
     }
 }
 
@@ -711,6 +726,10 @@ mod tests {
 
     /// Each instrument with the closes it has, every candle opening where the one before closed.
     fn share(all: &[(&str, &[f64], f64)], last: Option<usize>) -> Shared {
+        share_within(&Sizing::default(), all, last)
+    }
+
+    fn share_within(sizing: &Sizing, all: &[(&str, &[f64], f64)], last: Option<usize>) -> Shared {
         let made: Vec<_> = all
             .iter()
             .map(|(name, closes, stop_pct)| {
@@ -720,7 +739,7 @@ mod tests {
             .collect();
         let members: Vec<_> =
             made.iter().map(|(instrument, series, rules)| Member { instrument, series, plan: Plan::from(rules) }).collect();
-        together(&members, Timeframe::D1, last, &Sizing::default(), &Funds::default())
+        together(&members, Timeframe::D1, last, sizing, &Funds::default())
     }
 
     #[test]
@@ -790,6 +809,31 @@ mod tests {
         let shared = share(&all, None);
         assert_eq!((shared.parts[5].no_room, shared.parts[5].trades), (1, 1));
         assert_eq!(shared.report.trades.last().unwrap().entry_time, day(10));
+    }
+
+    #[test]
+    fn a_limit_that_is_raised_alone_can_change_nothing_and_the_report_says_why() {
+        use Limit::{Account, Most, Risk, Total};
+        let tested = |risk_pct, most_pct, total_pct, names: &[&'static str]| {
+            let all: Vec<_> = names.iter().map(|name| (*name, &[99.0, 99.0, 101.0, 202.0][..], 5.0)).collect();
+            share_within(&Sizing { risk_pct, most_pct, total_pct }, &all, None).report
+        };
+        let held = |report: &Report| report.held_back.iter().map(|h| (h.by.clone(), h.signals)).collect::<Vec<_>>();
+        let usual = tested(1.0, 20.0, 5.0, &["A"]);
+        assert_eq!(held(&usual), [(vec![Risk, Most], 1)]);
+        for (alone, by) in
+            [(tested(2.0, 20.0, 5.0, &["A"]), Most), (tested(1.0, 40.0, 5.0, &["A"]), Risk), (tested(1.0, 40.0, 10.0, &["A"]), Risk)]
+        {
+            assert!(close(alone.stats.as_ref().unwrap().total_return_pct, usual.stats.as_ref().unwrap().total_return_pct));
+            assert_eq!(held(&alone), [(vec![by], 1)]);
+        }
+        let both = tested(2.0, 40.0, 5.0, &["A"]);
+        assert!(close(both.stats.unwrap().total_return_pct, 2.0 * usual.stats.unwrap().total_return_pct));
+        // The sixth finds neither risk nor money left, and is counted too.
+        let six = tested(1.0, 20.0, 5.0, &["A", "B", "C", "D", "E", "F"]);
+        assert_eq!(six.trades.len(), 5);
+        assert_eq!(held(&six).iter().map(|(_, n)| n).sum::<usize>(), 6);
+        assert!(held(&six).contains(&(vec![Total, Account], 1)), "{:?}", six.held_back);
     }
 
     #[test]

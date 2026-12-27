@@ -179,7 +179,8 @@ describe("the window", () => {
     expect(screen.getByText(/1 position has no stop/)).toBeTruthy();
     await click("Backtest");
     expect((await screen.findByText("No account figures.")).parentElement!.textContent).toContain("3 positions have no stop");
-    expect(screen.queryByText("Account return")).toBeNull();
+    expect(screen.getByText("These do nothing in this test.").parentElement!.textContent).toContain("Give the strategy a stop first");
+    expect(screen.queryByText("First £1 became")).toBeNull();
   });
 
   it("backtests the watchlist and the rotation's funds in one account", async () => {

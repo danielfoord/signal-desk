@@ -32,8 +32,10 @@ Claude gives its judgement and can only hold a new position back.
 | Stop | The price at which a position is wrong. The strategy names it when the position opens, and closes the position itself. |
 | Risk | What a position loses at its stop, in percent of the account. A price that jumps past the stop loses more. |
 | Size | How much of the account a position may use: the risk divided by the distance to the stop, up to the largest position. |
+| Limit | What keeps a position from being larger: its risk, the largest position, the risk of all positions, or the account itself. The smallest counts, so raising one can change nothing. |
 | Room | What the open positions leave for a new one: of the total risk, and of the account. |
 | Funds | The money a backtest is made with: what the account starts with, and what is paid in each month. |
+| First £1 | What £1 that was in the account from the start became. What is paid in later is no gain, so this isn't the profit on all that was paid in. |
 | Terms | What one backtest takes in place of the settings: sizes, funds, costs, or the built-in rule's numbers. It changes no signal until the user saves it. |
 | Journal | Every signal made going forward. It is only added to. |
 | Scorecard | How journalled signals did, split by whether Claude agreed. |

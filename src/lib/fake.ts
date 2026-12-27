@@ -127,7 +127,12 @@ export function fakeApi(now = Date.now()): Api {
         hold: grown(account.hold, point.buy_hold_pct, before.buy_hold_pct),
       });
     });
+    // Its stop is 8% away. Nearly the same size holds a position back too, as in the program.
+    const stops: [T.Limit, number][] = [["risk", sizing.risk_pct / 0.08], ["most", sizing.most_pct]];
+    const least = Math.min(...stops.map(([, pct]) => pct));
+    const by = stops.filter(([, pct]) => pct <= least * 1.1).map(([limit]) => limit);
     return {
+      held_back: [{ by, signals: symbols.length }] as T.HeldBack[],
       sizing,
       stats: { ...stats, total_return_pct: 1.6 * sizing.risk_pct, max_drawdown_pct: 1.9 * sizing.risk_pct },
       without_stop: 0,

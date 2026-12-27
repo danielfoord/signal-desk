@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, expect, it, vi } from "vitest";
 import App from "./App.svelte";
 import { fakeApi } from "./lib/fake";
-import type { Rules } from "./lib/types";
+import type { HeldBack, Rules } from "./lib/types";
 
 // jsdom has no canvas to draw a chart on.
 vi.mock("./components/Chart.svelte", async () => ({ default: (await import("./test/Blank.svelte")).default }));
@@ -64,7 +64,7 @@ it("tests again as soon as a number changes, beside what it was before", async (
     ["AAPL", "1day", null, null, {}],
   ]);
   expect(statistics()).toMatch(/Before\s*Now/);
-  expect(statistics()).toMatch(/Account return\s*\+1\.6%\s*\+3\.2%/);
+  expect(statistics()).toMatch(/First £1 became\s*£1\.02\s*£1\.03/);
   expect(screen.getByText("was 1")).toBeTruthy();
   await type("Largest position %", "30");
   expect((await asked(4)).at(-1)?.[4]).toEqual({ sizing: { risk_pct: 2, most_pct: 30, total_pct: 5 } });
@@ -79,13 +79,17 @@ it("says what becomes of the money, with what is added each month", async () => 
   const { api, asked } = await open();
   const mine = () => screen.getByLabelText("Your money").textContent!;
   expect(mine()).toMatch(/You put in\s*£[\d,]+\s*£3,000, then £300 × \d/);
+  // The two returns differ, so the screen says why.
+  expect(statistics()).toMatch(/had less time, so your profit on all you put in is another figure: \+\d+\.\d%/);
   await type("Starting capital £", "1000");
   await type("Added each month £", "0");
   expect((await asked(3))[1]?.[4]).toEqual({ funds: { start: 1000, monthly: 0 } });
   // 1.58% of 1,000 is made, and holding makes 5.45%.
   await waitFor(() => expect(mine()).toMatch(/£1,000\s*All at the start/));
   expect(mine()).toMatch(/You end with\s*£1,016\s*Before: £/);
-  expect(mine()).toMatch(/Profit\s*\+£15\.8\d?\s*\+1\.6% of what you put in/);
+  expect(mine()).toMatch(/Profit\s*\+£15\.8\d?\s*\+1\.6% on the £1,000 you put in/);
+  expect(statistics()).toContain("First £1 became");
+  expect(statistics()).not.toContain("had less time");
   expect(mine()).toMatch(/Buy and hold\s*£1,055\s*£38\.\d\d more than the strategy/);
   expect(mine()).toMatch(/Over\s*4 months/);
   expect(screen.getByRole("region", { name: "Trades" }).textContent).toMatch(/£125/);
@@ -96,6 +100,40 @@ it("says what becomes of the money, with what is added each month", async () => 
   expect(axis()).toContain("£");
   await click("%");
   expect(axis()).not.toContain("£");
+  expect(screen.getByRole("heading", { name: "Growth of the first £1" })).toBeTruthy();
+});
+
+it("says which limit holds the trades back, and when a change made no difference", async () => {
+  const { asked } = await open();
+  const inputs = () => screen.getByRole("complementary", { name: "Inputs" }).textContent!;
+  // 1% at a stop of 8% is a position of 12.5%, which is under the largest.
+  expect(inputs()).toMatch(/Risk per trade %\s*Holds back every trade\.\s*Largest position %\s*Not reached: raising it changes nothing\./);
+  expect(screen.queryByText("No figure changed.")).toBeNull();
+  await type("Largest position %", "40");
+  await asked(3);
+  expect((await screen.findByText("No figure changed.")).parentElement!.textContent).toContain("Position size on the left says what holds your trades back");
+  // Two that stop a trade at the same size have to be raised together.
+  await type("Largest position %", "12.5");
+  await asked(4);
+  await waitFor(() => expect(inputs()).toContain("Raise Largest position too: it stops trades at the same size."));
+  expect(inputs()).toContain("Raise Risk per trade too: it stops trades at the same size.");
+  await type("Risk per trade %", "2");
+  await asked(5);
+  await waitFor(() => expect(screen.queryByText("No figure changed.")).toBeNull());
+});
+
+it("goes by what holds most of the trades back", async () => {
+  const { api } = await open();
+  const { backtest } = api;
+  const held_back: HeldBack[] = [{ by: ["risk"], signals: 1 }, { by: ["risk", "most"], signals: 80 }, { by: ["total", "account"], signals: 19 }];
+  api.backtest = async (...of) => ({ ...(await backtest(...of)), held_back: structuredClone(held_back) });
+  await click("Run backtest");
+  const inputs = screen.getByRole("complementary", { name: "Inputs" });
+  await waitFor(() => expect(inputs.textContent).toContain("The account is full by then: raising it changes nothing."));
+  expect(inputs.textContent).toContain("Raise Largest position too");
+  held_back[0]!.signals = 81;
+  await click("Run backtest");
+  await waitFor(() => expect(inputs.textContent).toContain("Holds back 81 of 180 trades by itself."));
 });
 
 it("waits for a number to be there", async () => {
@@ -267,9 +305,9 @@ it("drops an answer that something newer has overtaken", async () => {
   const watch = new MutationObserver(() => seen.push(statistics()!));
   watch.observe(document.body, { subtree: true, childList: true, characterData: true });
   first();
-  await waitFor(() => expect(statistics()).toContain("+4.8%"));
+  await waitFor(() => expect(statistics()).toContain("£1.05"));
   watch.disconnect();
-  expect(seen.some((text) => text.includes("+3.2%"))).toBe(false);
+  expect(seen.some((text) => text.includes("£1.03"))).toBe(false);
 });
 
 it("keeps the last figures when a number is refused, and says why", async () => {
@@ -278,6 +316,6 @@ it("keeps the last figures when a number is refused, and says why", async () => 
   await type("Risk per trade %", "50");
   expect((await screen.findByRole("alert")).textContent).toContain("the risk of one trade");
   expect(within(screen.getByRole("complementary", { name: "Statistics" })).getByText("Performance")).toBeTruthy();
-  expect(statistics()).toContain("+1.6%");
+  expect(statistics()).toContain("£1.02");
   expect(screen.queryByText(/run at/)).toBeNull();
 });

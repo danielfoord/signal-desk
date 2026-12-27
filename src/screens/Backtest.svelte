@@ -14,9 +14,12 @@
   /** In ms, for typing to go on. */
   const PAUSE = 350;
 
+  /** What £1 that was there from the start became. A total return beside the profit on all that was paid in reads as a contradiction. */
+  const became = (pct: number) => money(1 + pct / 100);
+
   const figures = (stats: T.Stats, together: T.Together | null): [string, string][] => [
-    ["Account return", percent(stats.total_return_pct)],
     ["Return a year", percent(stats.cagr_pct)],
+    ["First £1 became", became(stats.total_return_pct)],
     ["Max drawdown", `${Math.abs(stats.max_drawdown_pct).toFixed(1)}%`],
     ["Sharpe", stats.sharpe.toFixed(2)],
     ["Sortino", stats.sortino.toFixed(2)],
@@ -31,8 +34,8 @@
 
   /** What to compare a strategy with, on the same candles. */
   const against = (stats: T.Stats): [string, string, string][] => [
-    ["Return", percent(stats.total_return_pct), percent(stats.buy_hold_pct)],
     ["Return a year", percent(stats.cagr_pct), percent(stats.hold_cagr_pct)],
+    ["First £1 became", became(stats.total_return_pct), became(stats.buy_hold_pct)],
     ["Max drawdown", `${stats.max_drawdown_pct.toFixed(1)}%`, `${stats.hold_drawdown_pct.toFixed(1)}%`],
     ["Sharpe", stats.sharpe.toFixed(2), stats.hold_sharpe.toFixed(2)],
   ];
@@ -94,6 +97,8 @@
   const account = $derived(stats && result ? inMoney(result) : null);
   const was = $derived(before?.money);
   const rows = $derived(stats ? figures(stats, together) : []);
+  /** Something was changed, and it made no difference. Said out loud, or the test seems not to have run. */
+  const nothing = $derived(before !== null && !stale && JSON.stringify([rows, account]) === JSON.stringify([before.rows, before.money]));
 
   /** The terms that count here: the numbers of the built-in rule only do where it is what is tested. */
   function terms(): T.Terms {
@@ -252,21 +257,21 @@
     <span class={["mono", { down: fault }]} aria-live="polite">{ran}</span>
   </div>
   <div class="columns">
-    <TestInputs {desk} {rules} {own} {costs} onchange={soon} onedit={edit} savecosts={costsCanBeSaved ? saveCosts : null} />
+    <TestInputs {desk} {rules} {own} {costs} held={result?.held_back ?? null} unsized={result !== null && !result.stats && !together} onchange={soon} onedit={edit} savecosts={costsCanBeSaved ? saveCosts : null} />
     <div class="centre">
       {#if result?.stats}
         {#if account}
           <dl class={["money", { stale }]} aria-label="Your money">
             <div><dt class="cap">You put in</dt><dd class="mono">{money(account.paid_in)}</dd><dd class="muted">{account.times ? `${money(account.start)}, then ${money(account.monthly)} × ${account.times}` : "All at the start"}</dd></div>
             <div><dt class="cap">You end with</dt><dd class="mono">{money(account.value)}</dd><dd class="muted">{was && was.value !== account.value ? `Before: ${money(was.value)}` : "Gains stay in and compound"}</dd></div>
-            <div><dt class="cap">Profit</dt><dd class="mono {account.profit < 0 ? 'down' : 'up'}">{gained(account.profit)}</dd><dd class="muted">{percent((account.profit / account.paid_in) * 100)} of what you put in{#if account.a_month !== null}, <span class="whole">{gained(account.a_month)} a month</span>{/if}</dd></div>
+            <div><dt class="cap">Profit</dt><dd class="mono {account.profit < 0 ? 'down' : 'up'}">{gained(account.profit)}</dd><dd class="muted">{percent((account.profit / account.paid_in) * 100)} on the {money(account.paid_in)} you put in{#if account.a_month !== null}, <span class="whole">{gained(account.a_month)} a month</span>{/if}</dd></div>
             <div><dt class="cap">Buy and hold</dt><dd class="mono">{money(account.hold)}</dd><dd class="muted">{account.hold > account.value ? `${money(account.hold - account.value)} more than the strategy` : `${money(account.value - account.hold)} less than the strategy`}</dd></div>
             <div><dt class="cap">Over</dt><dd class="mono">{span(account.from, account.to)}</dd><dd class="muted">{monthYear(account.from)} to {monthYear(account.to)}</dd></div>
           </dl>
         {/if}
         <div class={["curve", { stale }]}>
           <div class="ph">
-            <h2>Equity curve</h2>
+            <h2>{pounds ? "Equity curve" : "Growth of the first £1"}</h2>
             <span class="mono"><span class="key">━ Strategy</span>&ensp;<span class="muted">┄ Buy and hold</span>{#if pounds}&ensp;<span class="paid">━ Paid in</span>{/if}</span>
             <span class="unit" role="group" aria-label="Show in"><button class="text" aria-pressed={pounds} onclick={() => (pounds = true)}>£</button><button class="text" aria-pressed={!pounds} onclick={() => (pounds = false)}>%</button></span>
           </div>
@@ -337,6 +342,7 @@
         {#if stats && before}<span class="pair muted"><span title="With nothing changed">Before</span><span>Now</span></span>{/if}
       </div>
       {#if stats}
+        {#if nothing}<p class="verdict" role="status"><strong>No figure changed.</strong>{#if trial.terms.sizing}{" "}Position size on the left says what holds your trades back.{/if}</p>{/if}
         <div class="stats">
           {#each rows as [name, value], i (name)}
             <div class="kv">
@@ -345,6 +351,9 @@
             </div>
           {/each}
         </div>
+        {#if account?.monthly}
+          <p class="muted verdict">The first £1 was in from the start. What you added each month had less time, so your profit on all you put in is another figure: {percent((account.profit / account.paid_in) * 100)}. To compare strategies, use the return a year.</p>
+        {/if}
         <div class="ph"><h2>Against buy and hold</h2></div>
         <table aria-label="Against buy and hold">
           <thead><tr><th></th><th>Strategy</th><th>Hold</th></tr></thead>
@@ -354,7 +363,7 @@
         </table>
         <p class="muted verdict">Buy and hold puts all of the account in{together ? ", in equal parts" : ""}, and pays no costs. Sharpe is the return for the ups and downs it took: higher is better.</p>
         <p class="muted verdict">
-          Of the whole account, costs included, without Claude or news blackouts. Every position is sized by what the account is worth by then, so gains compound. What you pay in on the way isn’t counted as a gain here, and waits in cash for the next position. Exchange rates are left out.
+          Of the whole account, costs included, without Claude or news blackouts. Every position is sized by what the account is worth by then, so gains compound. Exchange rates are left out.
           {#if result && stats.worst_loss_pct > result.sizing.risk_pct}The worst loss went past the risk of {result.sizing.risk_pct}%, by costs or a price beyond the stop.{/if}
           {#if stats.trades < 30}{stats.trades} trades is a small sample.{/if}
         </p>
@@ -375,7 +384,7 @@
           </tbody>
         </table>
         <div class="verdict">
-          {#if together.members.length}<p class="muted">Account adds up the trades. The account return also has the growth on top of growth, so it differs.</p>{/if}
+          {#if together.members.length}<p class="muted">Account adds up the trades. Growth on top of growth isn’t in it, so these don’t add up to what the first £1 became.</p>{/if}
           {#if noRoom}<p class="muted">{noRoom === 1 ? "1 signal" : `${noRoom} signals`} found the account full. The app gives a signal once, so {noRoom === 1 ? "it was" : "they were"} missed. Those higher in the list go first.</p>{/if}
           {#each together.left_out as l (l.symbol)}<p><strong>{l.symbol} left out:</strong> {l.why}.</p>{/each}
         </div>
