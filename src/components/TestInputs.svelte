@@ -5,10 +5,12 @@
   import NumberField from "./NumberField.svelte";
 
   // `costs` are those of the settings, unless each instrument has its own.
-  let { desk, rules, own, costs, result, instrument, shortless, onchange, onedit, savecosts }: {
+  let { desk, rules, own, rotation, costs, result, instrument, shortless, onchange, onedit, savecosts }: {
     desk: Desk;
     rules: T.Rules | null;
     own: boolean;
+    /** The rotation itself is tested, so only the money, its costs and how many funds it holds count. */
+    rotation: boolean;
     costs: Pick<T.Instrument, "cost_bps" | "financing_bps"> | null;
     /** The last test. */
     result: T.Backtest | T.Together | null;
@@ -41,6 +43,7 @@
     funds: trial.terms.funds !== undefined,
     sizing: trial.terms.sizing !== undefined,
     shorts: trial.terms.short !== undefined,
+    rotation: trial.terms.hold !== undefined,
     costs: trial.terms.cost_bps !== undefined || trial.terms.financing_bps !== undefined,
   });
   const followers = $derived(tried && !own ? settings.instruments.filter((i) => i.strategy === tried).map((i) => i.symbol) : []);
@@ -91,6 +94,12 @@
     else Object.assign(trial.terms, { [what]: next });
     onchange();
   }
+  function setHold(value: number) {
+    const hold = Math.max(1, Math.round(value));
+    if (hold === settings.rotation.hold) delete trial.terms.hold;
+    else trial.terms.hold = hold;
+    onchange();
+  }
   function setShort(value: string) {
     const usual = instrument ? (instrument.short ?? instrument.class !== "stock") : undefined;
     if (value === "" || (value === "on") === usual) delete trial.terms.short;
@@ -108,6 +117,7 @@
       delete trial.edited[tried];
       if (!tried) delete trial.terms.built_in;
     } else if (what === "shorts") delete trial.terms.short;
+    else if (what === "rotation") delete trial.terms.hold;
     else if (what !== "costs") delete trial.terms[what];
     else {
       delete trial.terms.cost_bps;
@@ -133,6 +143,10 @@
       const next = $state.snapshot(built_in);
       if (!(await desk.keep((settings) => (settings.strategy = next)))) return;
       delete trial.terms.built_in;
+    } else if (what === "rotation") {
+      const next = trial.terms.hold ?? settings.rotation.hold;
+      if (!(await desk.keep((settings) => (settings.rotation.hold = next)))) return;
+      delete trial.terms.hold;
     } else if (what === "shorts") {
       const next = trial.terms.short;
       if (!(await desk.keep((settings) => settings.instruments.forEach((i) => { if (i.symbol === instrument?.symbol) i.short = next; })))) return;
@@ -174,6 +188,14 @@
   <div class="box">
     {#each FUNDS as [key, name, hint, step] (key)}{@render field(name, hint, funds[key], usual.funds[key], step, (value) => set("funds", key, value))}{/each}
   </div>
+  {#if rotation}
+  {@render head("Rotation", "rotation", true)}
+  <div class="box">
+    {@render field("Hold at once", "How many of the funds. Each gets an equal share of the account", trial.terms.hold ?? settings.rotation.hold, settings.rotation.hold, 1, setHold)}
+    <p class="muted does">Each fund gets 1/{trial.terms.hold ?? settings.rotation.hold} of the account. Risk, stops and shorts play no part here.</p>
+    <p class="muted does">Out of {settings.rotation.symbols.join(", ")}. The Rotation screen changes the list.</p>
+  </div>
+  {:else}
   {@render head("Strategy", "strategy", true)}
   <div class="box">
     {#if own}
@@ -234,10 +256,11 @@
     {#if result && !result.goes_short}<p class="does" role="status"><strong>No shorts to test.</strong> {own ? "None of these strategies ever goes" : "This strategy never goes"} short.</p>
     {:else if result && shortless.length}<p class="does" role="status">Off for {shortless.join(", ")}, so shorts are left out there.</p>{/if}
   </div>
+  {/if}
   {@render head("Costs", "costs", savecosts !== null)}
   <div class="box">
     <p class="muted part">{costs ? "Grey is the usual cost." : "Each instrument has its own."} A number you set stays for whatever you test.</p>
-    {#each COSTS as [key, name, hint] (key)}{@render field(name, hint, trial.terms[key], costs?.[key], key === "cost_bps" ? 1 : 0.1, (value) => setCost(key, value))}{/each}
+    {#each COSTS.filter(([key]) => !rotation || key === "cost_bps") as [key, name, hint] (key)}{@render field(name, hint, trial.terms[key], costs?.[key], key === "cost_bps" ? 1 : 0.1, (value) => setCost(key, value))}{/each}
   </div>
   <p class="muted note">Changes count for this test only, until you save them.</p>
 </aside>

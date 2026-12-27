@@ -220,10 +220,24 @@ export function fakeApi(now = Date.now()): Api {
     }),
     backtest: async (symbol, _timeframe, _last, rules, terms) => ({ strategy: rules?.name ?? BUILT_IN, rule: described(rules?.name ?? BUILT_IN), caveat: null, ...tested([symbol], terms) }),
     backtestTogether: async (group, _last, rules, terms) => {
-      const symbols = group === "rotation" ? settings.rotation.symbols : settings.instruments.map((i) => i.symbol);
+      const symbols = typeof group === "string" ? settings.rotation.symbols : settings.instruments.map((i) => i.symbol);
       const [out, ...inside] = [...symbols].reverse();
       const own = rules === "followed";
       const name = own ? null : (rules?.name ?? BUILT_IN);
+      if (group === "rotation") {
+        const { hold = settings.rotation.hold } = terms;
+        const picks = [0, 1, 2, 3].map((i) => symbols.slice(i, i + hold));
+        return {
+          ...tested(picks[0]!, terms),
+          strategy: "Monthly rotation",
+          rule: [`At the first open of each month it holds the best ${hold} of ${symbols.length} funds`],
+          goes_short: false,
+          members: symbols.map((symbol, i) => ({ symbol, strategy: "Monthly rotation", from: candles[50]!.time, trades: i < hold + 3 ? 1 : 0, no_room: 0, without_stop: 0, account_pct: i < hold + 3 ? 0.4 : 0 })),
+          left_out: [],
+          in_use_pct: 88,
+          months: picks.map((held, i) => ({ month: `2026-${String(9 + i).padStart(2, "0")}-01`, held, shares: hold, return_pct: 1.2 - i * 0.6 })),
+        };
+      }
       return {
         strategy: name,
         rule: name ? described(name) : [],
@@ -231,6 +245,7 @@ export function fakeApi(now = Date.now()): Api {
         members: inside.map((symbol, i) => ({ symbol, strategy: name ?? followed(symbol), from: candles[50]!.time, trades: 1, no_room: i * 3, without_stop: 0, account_pct: 0.4 - i * 0.3 })),
         left_out: [{ symbol: out!, why: "no candles yet" }],
         in_use_pct: 41,
+        months: [],
       };
     },
     presets: async () => [structuredClone(breakout), structuredClone(glow)],

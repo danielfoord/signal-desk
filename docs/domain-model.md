@@ -37,7 +37,7 @@ Claude gives its judgement and can only hold a new position back.
 | Room | What the open positions leave for a new one: of the total risk, and of the account. |
 | Funds | The money a backtest is made with: what the account starts with, and what is paid in each month. |
 | First £1 | What £1 that was in the account from the start became. What is paid in later is no gain, so this isn't the profit on all that was paid in. |
-| Terms | What one backtest takes in place of the settings: sizes, funds, costs, whether shorts are allowed, or the built-in rule's numbers. It changes no signal until the user saves it. |
+| Terms | What one backtest takes in place of the settings: sizes, funds, costs, whether shorts are allowed, how many funds the rotation holds, or the built-in rule's numbers. It changes no signal until the user saves it. |
 | Journal | Every signal made going forward. It is only added to. |
 | Scorecard | How journalled signals did, split by whether Claude agreed. |
 | Rotation | A few funds ranked once a month, of which the best are held in equal shares until the next. It is off until the user turns it on. |
@@ -64,6 +64,8 @@ Claude gives its judgement and can only hold a new position back.
 
 9. The rotation decides a month by the candles before it, and fills at its first open. Its backtest and what it says for
    this month come from the same code. It never goes short, and Claude and the news have no say in it.
+   The Backtest screen runs it with money too, month by month. It can also try one strategy on all of its funds, which is
+   another test: its picks have no part in that.
 10. A month goes on record once every fund has its candles, and stays as it was said. A month that began before the
     rotation was turned on counts from the next open.
 11. A position is sized so that its stop costs at most the risk of one trade, 1% of the account until the user says otherwise.

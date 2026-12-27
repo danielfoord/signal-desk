@@ -207,12 +207,12 @@ describe("the window", () => {
     await screen.findByText(/Whole watchlist 15m/);
     expect(together).toHaveBeenLastCalledWith({ watchlist: "15min" }, null, expect.objectContaining({ name: "30-minute opening range breakout" }), {});
     // The funds have daily candles only.
-    await choose("Instrument", "*rotation");
+    await choose("Instrument", "*funds");
     await screen.findByText(/only have daily candles/);
     expect(screen.getByLabelText<HTMLSelectElement>("Timeframe").value).toBe("15min");
     await click("Use 1D");
-    await screen.findByText(/Rotation’s funds 1D/);
-    expect(together).toHaveBeenLastCalledWith("rotation", null, expect.objectContaining({ name: "30-minute opening range breakout" }), {});
+    await screen.findByText(/All the rotation’s funds 1D/);
+    expect(together).toHaveBeenLastCalledWith("funds", null, expect.objectContaining({ name: "30-minute opening range breakout" }), {});
     // And nothing of their own to follow.
     await choose("Strategy", "*");
     await screen.findByText(/follow no strategy of their own/);

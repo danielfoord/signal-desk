@@ -338,22 +338,22 @@ pub fn together(members: &[Member], timeframe: Timeframe, last: Option<usize>, s
 
 /// What came of a simulation, before it is put into figures.
 #[derive(Default)]
-struct Outcome {
-    returns: Vec<f64>,
-    trades: Vec<Trade>,
-    curve: Vec<Point>,
-    balance: Vec<Balance>,
+pub(crate) struct Outcome {
+    pub(crate) returns: Vec<f64>,
+    pub(crate) trades: Vec<Trade>,
+    pub(crate) curve: Vec<Point>,
+    pub(crate) balance: Vec<Balance>,
     /// What the account became for each 1 in it from the start.
-    growth: f64,
-    hold_pct: f64,
-    hold_returns: Vec<f64>,
-    hold_drawdown: f64,
-    max_drawdown: f64,
+    pub(crate) growth: f64,
+    pub(crate) hold_pct: f64,
+    pub(crate) hold_returns: Vec<f64>,
+    pub(crate) hold_drawdown: f64,
+    pub(crate) max_drawdown: f64,
     /// Steps with a position open.
-    held: usize,
-    in_use_pct: f64,
-    held_back: BTreeMap<Vec<Limit>, Vec<f64>>,
-    default_stops: usize,
+    pub(crate) held: usize,
+    pub(crate) in_use_pct: f64,
+    pub(crate) held_back: BTreeMap<Vec<Limit>, Vec<f64>>,
+    pub(crate) default_stops: usize,
 }
 
 fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds: &Funds) -> Outcome {
@@ -486,7 +486,7 @@ fn room(runners: &[Runner], worth: f64, sizing: &Sizing) -> Room {
 
 impl Outcome {
     /// `per_year` turns the number of steps into how many of them make a year.
-    fn report(self, per_year: impl Fn(f64) -> f64) -> Report {
+    pub(crate) fn report(self, per_year: impl Fn(f64) -> f64) -> Report {
         let Self {
             returns,
             trades,

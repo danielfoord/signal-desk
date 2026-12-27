@@ -83,6 +83,14 @@ export interface RotationSettings {
   symbols: string[];
 }
 
+/** One month of the rotation as it went, after costs. */
+export interface Month {
+  month: string;
+  held: string[];
+  shares: number;
+  return_pct: number;
+}
+
 /** How the rotation went, against holding its first fund. */
 export interface Track {
   from: string | null;
@@ -92,7 +100,7 @@ export interface Track {
   hold_total_pct: number;
   hold_yearly_pct: number;
   hold_worst_drop_pct: number;
-  months: { month: string; held: string[]; shares: number; return_pct: number }[];
+  months: Month[];
   curve: Backtest["curve"];
 }
 
@@ -149,6 +157,8 @@ export interface Terms {
   financing_bps?: number;
   /** Whether every instrument in the test may go short. */
   short?: boolean;
+  /** How many funds the rotation holds at once. */
+  hold?: number;
 }
 
 /** How big one position may be, in percent of the account. */
@@ -284,8 +294,9 @@ export interface Balance {
   hold: number;
 }
 
-/** Which instruments share the account: the watchlist's on candles of this length, or the rotation's funds on daily ones. */
-export type Group = { watchlist: Timeframe } | "rotation";
+/** Which instruments share the account: the watchlist's on candles of this length, all of the rotation's funds on daily ones, or
+ * the funds that the rotation held each month, with no strategy. */
+export type Group = { watchlist: Timeframe } | "funds" | "rotation";
 
 /** One of several instruments in the same account. */
 export interface Member {
@@ -308,6 +319,8 @@ export interface Together extends Omit<Backtest, "strategy" | "caveat"> {
   left_out: { symbol: string; why: string }[];
   /** How much of the account was in positions, on average. */
   in_use_pct: number;
+  /** What the rotation held each month. Empty for a strategy. */
+  months: Month[];
 }
 
 export interface Mark {

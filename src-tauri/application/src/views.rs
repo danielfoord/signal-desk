@@ -5,6 +5,7 @@ use serde::Serialize;
 use signaldesk_domain::{
     backtest::{Part, Report, Stats},
     market::{AssetClass, Candle},
+    rotation::Month,
     scorecard::Scorecard,
     signal::{Action, Signal},
     sizing::Sizing,
@@ -100,6 +101,8 @@ pub struct TogetherView {
     pub left_out: Vec<LeftOut>,
     /// How much of the account was in positions, on average.
     pub in_use_pct: f64,
+    /// What the rotation held each month. Empty for a strategy.
+    pub months: Vec<Month>,
     #[serde(flatten)]
     pub report: Report,
 }

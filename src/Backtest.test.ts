@@ -178,6 +178,33 @@ it("tests shorts where they are off, says why there are none, and saves it for t
   expect((await screen.findByText("No shorts to test.")).parentElement!.textContent).toContain("This strategy never goes short");
 });
 
+it("tests the rotation by its picks of each month, whatever strategy is chosen", async () => {
+  const { api } = await open();
+  const together = vi.spyOn(api, "backtestTogether");
+  const value = (name: string) => screen.getByRole<HTMLSelectElement>("combobox", { name }).value;
+  await type("Risk per trade %", "2");
+  await choose("Timeframe", "4h");
+  await choose("Strategy", ORB);
+  await choose("Instrument", "*rotation");
+  await screen.findByText(/Rotation, month by month 1D/);
+  // Neither the strategy nor its size has a part in it.
+  expect(together).toHaveBeenLastCalledWith("rotation", null, null, {});
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Strategy" }).disabled).toBe(true);
+  expect(screen.queryByRole("spinbutton", { name: "Risk per trade %" })).toBeNull();
+  const months = [...screen.getByRole("region", { name: "Months" }).querySelectorAll("tbody tr")].map((row) => [...row.children].map((cell) => cell.textContent));
+  expect(months[0]).toEqual(["2026-12", "TLT", "EFA, EEM", "IWM", "", "-0.6%"]);
+  expect(months.at(-1)).toEqual(["2026-09", "SPY, QQQ, IWM", "", "", "", "+1.2%"]);
+  // The number of funds can be tried and saved.
+  await type("Hold at once", "2");
+  await waitFor(() => expect(together).toHaveBeenCalledWith("rotation", null, null, { hold: 2 }));
+  await click("Save rotation");
+  await waitFor(async () => expect((await api.settings()).rotation.hold).toBe(2));
+  // What was chosen for the others is still there.
+  await choose("Instrument", "AAPL");
+  await screen.findByText(/AAPL 4H/);
+  expect([value("Strategy"), value("Timeframe"), field("Risk per trade %").value]).toEqual([ORB, "4h", "2"]);
+});
+
 it("waits for a number to be there", async () => {
   const { backtest } = await open();
   await type("Risk per trade %", "");
@@ -287,7 +314,7 @@ it("changes nothing but what is changed", async () => {
   await choose("Period", "750");
   expect(top()).toEqual(["AAPL", ORB, "1day", "750"]);
   const before = inputs();
-  for (const [name, value, at] of [["Instrument", "EUR/USD", 0], ["Instrument", "*watchlist", 0], ["Instrument", "*rotation", 0], ["Timeframe", "15min", 2], ["Instrument", "AAPL", 0], ["Timeframe", "4h", 2], ["Period", "0", 3]] as const) {
+  for (const [name, value, at] of [["Instrument", "EUR/USD", 0], ["Instrument", "*watchlist", 0], ["Instrument", "*funds", 0], ["Timeframe", "15min", 2], ["Instrument", "AAPL", 0], ["Timeframe", "4h", 2], ["Period", "0", 3]] as const) {
     const expected = top().with(at, value);
     await choose(name, value);
     await waitFor(() => expect(screen.queryByText("Backtesting")).toBeNull());

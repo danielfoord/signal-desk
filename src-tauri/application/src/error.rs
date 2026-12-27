@@ -20,6 +20,8 @@ pub enum AppError {
     Port(PortError),
     MissingSecret(Secret),
     NoData(String),
+    /// The rotation can't be tested without a year of its first fund.
+    NoFund(String),
     SignedOut,
 }
 
@@ -30,6 +32,12 @@ impl fmt::Display for AppError {
             Self::Port(e) => e.fmt(f),
             Self::MissingSecret(s) => write!(f, "no {}: add it in Settings", s.title()),
             Self::SignedOut => f.write_str("not signed in to Claude: sign in from Settings"),
+            Self::NoFund(symbol) => {
+                write!(
+                    f,
+                    "it takes a year of candles of {symbol}, the rotation's first fund: get the funds' candles on the Rotation screen"
+                )
+            }
             Self::NoData(symbol) => {
                 write!(f, "no candles for {symbol} yet: Fetch and analyse gets them, for the timeframe on the chart")
             }
