@@ -5,11 +5,15 @@
   import NumberField from "./NumberField.svelte";
 
   // `costs` are those of the settings, unless each instrument has its own.
-  let { desk, rules, own, costs, onchange, onedit, savecosts }: {
+  let { desk, rules, own, costs, held, unsized, onchange, onedit, savecosts }: {
     desk: Desk;
     rules: T.Rules | null;
     own: boolean;
     costs: Pick<T.Instrument, "cost_bps" | "financing_bps"> | null;
+    /** What held the trades of the last test back. */
+    held: T.HeldBack[] | null;
+    /** Its positions had no stop, so they had no size. */
+    unsized: boolean;
     /** Something was changed, put back or saved. */
     onchange: () => void;
     onedit: (rules: T.Rules) => void;
@@ -40,11 +44,25 @@
     ["start", "Starting capital £", "In the account when the test starts", 100],
     ["monthly", "Added each month £", "Paid in at the first open of every month after the first", 50],
   ];
-  const LIMITS: [keyof T.Sizing, string, string][] = [
-    ["risk_pct", "Risk per trade %", "What a position loses at its stop, of the account"],
-    ["most_pct", "Largest position %", "Of the account"],
-    ["total_pct", "Risk of all positions %", "What all open positions together lose at their stops. They never use more than the account"],
+  const LIMITS: [keyof T.Sizing, Exclude<T.Limit, "account">, string, string][] = [
+    ["risk_pct", "risk", "Risk per trade", "What a position loses at its stop, of the account"],
+    ["most_pct", "most", "Largest position", "Of the account"],
+    ["total_pct", "total", "Risk of all positions", "What all open positions together lose at their stops. They never use more than the account"],
   ];
+  const signals = $derived((held ?? []).reduce((sum, h) => sum + h.signals, 0));
+
+  /** What a limit does in this test. The smallest one counts, so raising another changes nothing, and without this that looks broken. */
+  function does(limit: T.Limit): string {
+    if (!held || !signals) return "";
+    const here = held.filter((h) => h.by.includes(limit));
+    if (!here.length) return "Not reached: raising it changes nothing.";
+    // What goes for most of the trades it holds back.
+    const most = here.reduce((a, b) => (b.signals > a.signals ? b : a));
+    if (most.by.length === 1) return most.signals === signals ? "Holds back every trade." : `Holds back ${most.signals} of ${signals} trades by itself.`;
+    if (most.by.includes("account")) return "The account is full by then: raising it changes nothing.";
+    const others = LIMITS.filter(([, l]) => l !== limit && most.by.includes(l)).map(([, , name]) => name);
+    return `Raise ${others.join(" and ")} too: ${others.length > 1 ? "they stop" : "it stops"} trades at the same size.`;
+  }
   const COSTS: ["cost_bps" | "financing_bps", string, string][] = [
     ["cost_bps", "Each order, bps", "Paid to open and again to close. 10 bps is 0.10%"],
     ["financing_bps", "Overnight, bps a day", "For holding a position. 1.6 bps a day is about 6% a year"],
@@ -157,7 +175,12 @@
   </div>
   {@render head("Position size", "sizing", true)}
   <div class="box">
-    {#each LIMITS as [key, name, hint] (key)}{@render field(name, hint, sizing[key], usual.sizing[key], key === "risk_pct" ? 0.25 : 1, (value) => set("sizing", key, value))}{/each}
+    {#each LIMITS as [key, limit, name, hint] (key)}
+      {@render field(`${name} %`, hint, sizing[key], usual.sizing[key], key === "risk_pct" ? 0.25 : 1, (value) => set("sizing", key, value))}
+      {#if does(limit)}<p class="muted does">{does(limit)}</p>{/if}
+    {/each}
+    {#if unsized}<p class="does" role="status"><strong>These do nothing in this test.</strong> Its positions have no stop, and without one there is nothing to work out a size from. Give the strategy a stop first.</p>
+    {:else if signals}<p class="muted">The smallest of the three sets the size of a trade.</p>{/if}
   </div>
   {@render head("Costs", "costs", savecosts !== null)}
   <div class="box">
@@ -176,6 +199,7 @@
   .tall { display: block; padding: 4px 0; }
   .tall select { display: block; width: 100%; margin-top: 4px; }
   .was { display: block; }
+  .does { margin: 0 0 8px; }
   .part { margin: 8px 0 4px; }
   .do { display: flex; gap: 10px; }
   .note { padding: 0 10px; }

@@ -254,6 +254,17 @@ export interface Backtest {
   curve: { time: string; strategy_pct: number; buy_hold_pct: number; drawdown_pct: number }[];
   /** The account in money, at each point of the curve. */
   balance: Balance[];
+  /** What kept the positions from being larger, for every signal to open one. */
+  held_back: HeldBack[];
+}
+
+/** The user's three limits, and the account itself. */
+export type Limit = "risk" | "most" | "total" | "account";
+
+/** Signals whose positions the same limits held back, also where that left nothing. */
+export interface HeldBack {
+  by: Limit[];
+  signals: number;
 }
 
 export interface Balance {

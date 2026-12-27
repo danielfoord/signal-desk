@@ -30,7 +30,37 @@ pub struct Size {
     pub risk_pct: f64,
 }
 
+/// What keeps a position from being larger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Limit {
+    /// The risk of one trade.
+    Risk,
+    /// The largest single position.
+    Most,
+    /// The risk of all positions.
+    Total,
+    /// The account itself: nothing is borrowed.
+    Account,
+}
+
+/// Limits that stop a position within a tenth of each other hold it back together: raising only one makes little difference.
+const NEAR: f64 = 1.1;
+
 impl Sizing {
+    /// Which limits keep a position of this size from being larger, with this much room for it.
+    pub fn held_by(&self, size: Size, room: Room) -> Vec<Limit> {
+        let distance = size.risk_pct / size.position_pct;
+        let stops_at = [
+            (Limit::Risk, self.risk_pct / distance),
+            (Limit::Most, self.most_pct),
+            (Limit::Total, room.risk_pct.max(0.0) / distance),
+            (Limit::Account, room.position_pct.max(0.0)),
+        ];
+        let least = stops_at.iter().map(|(_, pct)| *pct).fold(f64::INFINITY, f64::min);
+        stops_at.into_iter().filter(|(_, pct)| *pct <= least * NEAR + 1e-6).map(|(limit, _)| limit).collect()
+    }
+
     pub fn validate(&self) -> Result<(), DomainError> {
         let fail = |why: &str| Err(DomainError::InvalidSettings(why.into()));
         if !(0.01..=10.0).contains(&self.risk_pct) {
@@ -129,6 +159,22 @@ mod tests {
         for none in [within(-1.0, 80.0), within(1e-12, 80.0), within(4.0, 0.0), within(4.0, -20.0)] {
             assert_eq!((none.position_pct, none.risk_pct), (0.0, 0.0));
         }
+    }
+
+    #[test]
+    fn what_holds_a_position_back_is_named() {
+        use Limit::{Account, Most, Risk, Total};
+        let limits = Sizing::default();
+        let held = |stop, room| limits.held_by(limits.size(Stance::Long, 100.0, Some(stop)).unwrap(), room);
+        let free = limits.room();
+        // 1% at a stop of 5% is a position of 20%, which is also the largest.
+        assert_eq!(held(95.0, free), [Risk, Most]);
+        assert_eq!(held(90.0, free), [Risk]);
+        assert_eq!(held(99.0, free), [Most]);
+        assert_eq!(held(90.0, Room { risk_pct: 0.5, position_pct: 80.0 }), [Total]);
+        assert_eq!(held(90.0, Room { risk_pct: 4.0, position_pct: 3.0 }), [Account]);
+        // Full in both ways, or over by what the prices did since.
+        assert_eq!(held(90.0, Room { risk_pct: 0.0, position_pct: -2.0 }), [Total, Account]);
     }
 
     #[test]
