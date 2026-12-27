@@ -89,6 +89,10 @@ pub struct Stats {
     /// The return as a yearly rate. Zero over less than a month, where a yearly rate would mislead.
     pub cagr_pct: f64,
     pub buy_hold_pct: f64,
+    /// The same figures for buying and holding, to compare the risk too.
+    pub hold_cagr_pct: f64,
+    pub hold_drawdown_pct: f64,
+    pub hold_sharpe: f64,
     pub max_drawdown_pct: f64,
     pub sharpe: f64,
     pub sortino: f64,
@@ -316,6 +320,8 @@ struct Outcome {
     /// What the account became for each 1 in it from the start.
     growth: f64,
     hold_pct: f64,
+    hold_returns: Vec<f64>,
+    hold_drawdown: f64,
     max_drawdown: f64,
     /// Steps with a position open.
     held: usize,
@@ -332,6 +338,7 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
     // Equal parts, each in cash until its instrument has candles. `held` is how many times that is held.
     let hold = |runners: &[Runner]| runners.iter().zip(&bases).map(|(r, base)| r.price / base).sum::<f64>() / bases.len() as f64;
     let mut held = funds.start;
+    let (mut hold_before, mut hold_peak) = (1.0_f64, 1.0_f64);
     let month = |time: &NaiveDateTime| (time.year(), time.month());
     let mut current = times.first().map(month);
     let mut outcome = Outcome::default();
@@ -404,6 +411,10 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
         outcome.max_drawdown = outcome.max_drawdown.max(drawdown);
         let hold = hold(runners);
         outcome.hold_pct = (hold - 1.0) * 100.0;
+        outcome.hold_returns.push(hold / hold_before - 1.0);
+        hold_before = hold;
+        hold_peak = hold_peak.max(hold);
+        outcome.hold_drawdown = outcome.hold_drawdown.max(1.0 - hold / hold_peak);
         outcome.balance.push(Balance { paid_in, value: equity, hold: held * hold });
         outcome.curve.push(Point {
             time: now,
@@ -444,7 +455,7 @@ fn room(runners: &[Runner], worth: f64, sizing: &Sizing) -> Room {
 impl Outcome {
     /// `per_year` turns the number of steps into how many of them make a year.
     fn report(self, per_year: impl Fn(f64) -> f64) -> Report {
-        let Self { returns, trades, curve, balance, growth, hold_pct, max_drawdown, held, .. } = self;
+        let Self { returns, trades, curve, balance, growth, hold_pct, hold_returns, hold_drawdown, max_drawdown, held, .. } = self;
         if returns.is_empty() {
             return Report::default();
         }
@@ -454,10 +465,10 @@ impl Outcome {
         }
         let n = returns.len() as f64;
         let per_year = per_year(n);
-        let mean = returns.iter().sum::<f64>() / n;
-        let deviation = (returns.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / n).sqrt();
+        let (mean, deviation) = spread(&returns);
+        let (hold_mean, hold_deviation) = spread(&hold_returns);
         let downside = (returns.iter().map(|r| r.min(0.0).powi(2)).sum::<f64>() / n).sqrt();
-        let annual = |risk: f64| if risk > 0.0 { mean / risk * per_year.sqrt() } else { 0.0 };
+        let annual = |mean: f64, risk: f64| if risk > 0.0 { mean / risk * per_year.sqrt() } else { 0.0 };
         let done: Vec<f64> = trades.iter().filter_map(|t| t.account_pct).collect();
         let wins = done.iter().filter(|pct| **pct > 0.0).count();
         let gains: f64 = done.iter().map(|pct| pct.max(0.0)).sum();
@@ -467,9 +478,12 @@ impl Outcome {
             total_return_pct: (growth - 1.0) * 100.0,
             cagr_pct: yearly_pct(growth, n / per_year),
             buy_hold_pct: hold_pct,
+            hold_cagr_pct: yearly_pct(1.0 + hold_pct / 100.0, n / per_year),
+            hold_drawdown_pct: hold_drawdown * 100.0,
+            hold_sharpe: annual(hold_mean, hold_deviation),
             max_drawdown_pct: max_drawdown * 100.0,
-            sharpe: annual(deviation),
-            sortino: annual(downside),
+            sharpe: annual(mean, deviation),
+            sortino: annual(mean, downside),
             trades: trades.len(),
             win_rate_pct: if trades.is_empty() { 0.0 } else { wins as f64 / trades.len() as f64 * 100.0 },
             profit_factor: (losses > 0.0).then_some(gains / losses),
@@ -479,6 +493,13 @@ impl Outcome {
         };
         Report { stats: Some(stats), without_stop, trades, curve, balance }
     }
+}
+
+/// The mean, and how far from it they usually are.
+fn spread(returns: &[f64]) -> (f64, f64) {
+    let n = returns.len() as f64;
+    let mean = returns.iter().sum::<f64>() / n;
+    (mean, (returns.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / n).sqrt())
 }
 
 pub(crate) fn yearly_pct(equity: f64, years: f64) -> f64 {
@@ -783,6 +804,20 @@ mod tests {
         let stats = shared.report.stats.unwrap();
         assert!(close(stats.total_return_pct, 80.0) && close(stats.largest_position_pct, 20.0));
         assert!(shared.in_use_pct > 0.0 && shared.in_use_pct <= 100.0);
+    }
+
+    #[test]
+    fn holding_is_judged_like_a_strategy_that_is_always_in() {
+        let s = bars(&(0..60).map(|i| (100.0 + f64::from(i % 7), 100.0 + f64::from((i + 1) % 7))).collect::<Vec<_>>());
+        let instrument = instrument(0.0, 0.0);
+        let runner = Runner::new(&instrument, s.candles(), with(100.0, &[Stance::Long; 60]), 1);
+        // Payments would wait in cash for the next position, which holding doesn't do.
+        let funds = Funds { monthly: 0.0, ..Funds::default() };
+        let stats = super::simulate(&mut [runner], Timeframe::D1, &Sizing::default(), &funds).report(|_| 252.0).stats.unwrap();
+        // The first open is the close before it, so both hold the same from the same price.
+        assert!(stats.hold_drawdown_pct > 5.0 && close(stats.hold_drawdown_pct, stats.max_drawdown_pct), "{stats:?}");
+        assert!(close(stats.buy_hold_pct, stats.total_return_pct) && close(stats.hold_cagr_pct, stats.cagr_pct));
+        assert!(stats.hold_sharpe != 0.0 && close(stats.hold_sharpe, stats.sharpe));
     }
 
     #[test]

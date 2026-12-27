@@ -189,6 +189,7 @@ describe("the window", () => {
     await click("Backtest");
     await screen.findByText(/AAPL 1D · 110 bars/);
     const choose = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
+    await choose("Strategy", "*");
     await choose("Instrument", "*watchlist");
     expect(await screen.findByText(/Whole watchlist 1D · 110 bars/)).toBeTruthy();
     expect(together).toHaveBeenLastCalledWith({ watchlist: "1day" }, null, "followed", {});
@@ -199,15 +200,21 @@ describe("the window", () => {
     expect(screen.getByText(/3 signals found the account full/)).toBeTruthy();
     expect(screen.getByRole("region", { name: "Trades" }).textContent).toContain("EUR/USD");
     // One strategy for all of them.
+    await choose("Timeframe", "15min");
     await choose("Strategy", "30-minute opening range breakout");
+    await waitFor(() => expect(screen.queryByText("What each one follows", { selector: "strong" })).toBeNull());
     await screen.findByText(/Whole watchlist 15m/);
     expect(together).toHaveBeenLastCalledWith({ watchlist: "15min" }, null, expect.objectContaining({ name: "30-minute opening range breakout" }), {});
-    // The funds have daily candles only, and nothing of their own to follow.
+    // The funds have daily candles only.
     await choose("Instrument", "*rotation");
+    await screen.findByText(/only have daily candles/);
+    expect(screen.getByLabelText<HTMLSelectElement>("Timeframe").value).toBe("15min");
+    await click("Use 1D");
     await screen.findByText(/Rotation’s funds 1D/);
     expect(together).toHaveBeenLastCalledWith("rotation", null, expect.objectContaining({ name: "30-minute opening range breakout" }), {});
-    expect(screen.getByLabelText<HTMLSelectElement>("Timeframe").disabled).toBe(true);
-    expect(screen.queryByRole("option", { name: "What each one follows" })).toBeNull();
+    // And nothing of their own to follow.
+    await choose("Strategy", "*");
+    await screen.findByText(/follow no strategy of their own/);
   });
 
   it("says why nothing could take part in the account", async () => {

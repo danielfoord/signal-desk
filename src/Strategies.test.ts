@@ -92,9 +92,9 @@ it("backtests any strategy from the Backtest screen, with nothing saved", async 
   expect(backtest.mock.lastCall).toEqual(["AAPL", "1day", null, null, {}]);
   const pick = (name: string, value: string) => fireEvent.change(screen.getByRole("combobox", { name }), { target: { value } });
   await pick("Strategy", ORB);
-  // It runs at once, on candles that the strategy can be judged on.
-  await screen.findByText(/AAPL 15m · 110 bars · run at/);
-  expect(backtest.mock.lastCall?.[3]).toMatchObject({ name: ORB });
+  // It runs at once, on the candles that were chosen.
+  await waitFor(() => expect(backtest.mock.lastCall?.[3]).toMatchObject({ name: ORB }));
+  expect(backtest.mock.lastCall?.[1]).toBe("1day");
   await pick("Timeframe", "1min");
   await screen.findByText(/AAPL 1m · 110 bars · run at/);
   await pick("Strategy", "");

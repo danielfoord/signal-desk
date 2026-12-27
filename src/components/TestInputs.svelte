@@ -19,7 +19,8 @@
   const trial = $derived(desk.trial!);
   const settings = $derived(desk.settings!);
   const busy = $derived(desk.busy !== "");
-  const saved = $derived(desk.strategy(trial.chosen));
+  const tried = $derived(desk.tried);
+  const saved = $derived(desk.strategy(tried));
   const inputs = $derived(rules ? inputsOf(rules) : []);
   /** What the inputs are in the saved strategy, where it has them. */
   const before = $derived(new Map(saved ? inputsOf(saved).map((i) => [i.id, i.value]) : []));
@@ -27,12 +28,12 @@
   const usual = $derived({ built_in: settings.strategy, funds: settings.funds, sizing: settings.sizing });
   const { built_in, funds, sizing } = $derived({ ...usual, ...trial.terms });
   const changed = $derived({
-    strategy: trial.edited[trial.chosen] !== undefined || (!rules && !own && trial.terms.built_in !== undefined),
+    strategy: trial.edited[tried] !== undefined || (!rules && !own && trial.terms.built_in !== undefined),
     funds: trial.terms.funds !== undefined,
     sizing: trial.terms.sizing !== undefined,
     costs: trial.terms.cost_bps !== undefined || trial.terms.financing_bps !== undefined,
   });
-  const followers = $derived(trial.chosen && !own ? settings.instruments.filter((i) => i.strategy === trial.chosen).map((i) => i.symbol) : []);
+  const followers = $derived(tried && !own ? settings.instruments.filter((i) => i.strategy === tried).map((i) => i.symbol) : []);
 
   const NUMBERS: [keyof T.Settings["strategy"], string][] = [["fast", "Fast average, bars"], ["slow", "Slow average, bars"], ["rsi_period", "RSI, bars"], ["rsi_max_long", "No new long above RSI"], ["rsi_min_short", "No new short below RSI"]];
   const FUNDS: [keyof T.Funds, string, string, number][] = [
@@ -65,8 +66,8 @@
 
   function reset(what: keyof typeof changed) {
     if (what === "strategy") {
-      delete trial.edited[trial.chosen];
-      if (!trial.chosen) delete trial.terms.built_in;
+      delete trial.edited[tried];
+      if (!tried) delete trial.terms.built_in;
     } else if (what !== "costs") delete trial.terms[what];
     else {
       delete trial.terms.cost_bps;
@@ -76,17 +77,18 @@
   }
 
   async function save(what: keyof typeof changed) {
-    const edited = trial.edited[trial.chosen];
+    const edited = trial.edited[tried];
     if (what === "strategy" && edited) {
       const next = $state.snapshot(edited) as T.Rules;
-      const was = settings.strategies.some((s) => s.name === trial.chosen) ? trial.chosen : "";
+      const was = settings.strategies.some((s) => s.name === tried) ? tried : "";
       // On the Strategies screen it may still be open as it was. Saving it there would undo this.
       const open = desk.editing;
       const untouched = open !== null && open.saved !== "" && open.saved === was && same(open.rules, saved);
       if (!(await desk.saveStrategy(next, was))) return;
       if (untouched) desk.editing = { rules: structuredClone(next), saved: next.name, notes: "" };
-      delete trial.edited[trial.chosen];
-      trial.chosen = next.name;
+      delete trial.edited[tried];
+      // The built-in rule was saved as one of the user's own.
+      if (next.name !== tried) trial.chosen = next.name;
     } else if (what === "strategy") {
       const next = $state.snapshot(built_in);
       if (!(await desk.keep((settings) => (settings.strategy = next)))) return;
@@ -116,10 +118,10 @@
   </div>
 {/snippet}
 
-{#snippet field(name: string, hint: string, value: number | undefined, was: number | string | undefined, step: number, set: (value: number) => void, placeholder?: string)}
+{#snippet field(name: string, hint: string, value: number | undefined, was: number | string | undefined, step: number, set: (value: number) => void)}
   <label class="field" title={hint}>
-    <span>{name}{#if was !== undefined && was !== value}<span class="muted was">was {was}</span>{/if}</span>
-    <NumberField label={name} {value} {step} {placeholder} onchange={set} />
+    <span>{name}{#if was !== undefined && value !== undefined && was !== value}<span class="muted was">was {was}</span>{/if}</span>
+    <NumberField label={name} {value} {step} usual={typeof was === "number" ? was : undefined} onchange={set} />
   </label>
 {/snippet}
 
@@ -159,8 +161,8 @@
   </div>
   {@render head("Costs", "costs", savecosts !== null)}
   <div class="box">
-    {#if !costs}<p class="muted part">Each instrument has its own. A number here goes for all of them.</p>{/if}
-    {#each COSTS as [key, name, hint] (key)}{@render field(name, hint, trial.terms[key] ?? costs?.[key], costs?.[key], key === "cost_bps" ? 1 : 0.1, (value) => setCost(key, value), "own")}{/each}
+    <p class="muted part">{costs ? "Grey is the usual cost." : "Each instrument has its own."} A number you set stays for whatever you test.</p>
+    {#each COSTS as [key, name, hint] (key)}{@render field(name, hint, trial.terms[key], costs?.[key], key === "cost_bps" ? 1 : 0.1, (value) => setCost(key, value))}{/each}
   </div>
   <p class="muted note">Changes count for this test only, until you save them.</p>
 </aside>
@@ -174,7 +176,7 @@
   .tall { display: block; padding: 4px 0; }
   .tall select { display: block; width: 100%; margin-top: 4px; }
   .was { display: block; }
-  .part { margin: 8px 0 2px; }
+  .part { margin: 8px 0 4px; }
   .do { display: flex; gap: 10px; }
   .note { padding: 0 10px; }
   @media (max-width: 1250px) { aside { width: 212px; } }

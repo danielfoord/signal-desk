@@ -43,7 +43,7 @@ export interface Trial {
   edited: Record<string, T.Rules>;
 }
 
-/** In place of a strategy's name: each instrument follows its own. */
+/** In place of a strategy's name: what each instrument follows. */
 export const OWN = "*";
 /** Instruments that share one account. No symbol has a star in it. */
 export const GROUPS = { "*watchlist": "Whole watchlist", "*rotation": "Rotation’s funds" };
@@ -116,13 +116,11 @@ export class Desk {
     const chosen = this.followed(this.symbol);
     const from = `${this.symbol} ${this.timeframe} ${chosen}`;
     const before = this.trial;
+    // What was set on the screen is never changed by another choice, so it all goes along but the chart.
     const listed = before && (before.symbol in GROUPS || this.settings?.instruments.some((i) => i.symbol === before.symbol));
     if (!before || !listed || before.from !== from) {
-      const terms = { ...before?.terms };
-      // They belong to the instrument that was tested before.
-      delete terms.cost_bps;
-      delete terms.financing_bps;
-      this.trial = { from, symbol: this.symbol, timeframe: this.timeframe, last: before?.last ?? 0, chosen, terms, edited: before?.edited ?? {} };
+      const { last = 0, terms = {}, edited = {} } = before ?? {};
+      this.trial = { from, symbol: this.symbol, timeframe: this.timeframe, last, chosen, terms, edited };
     }
     const trial = this.trial!;
     if (trial.chosen && trial.chosen !== OWN && !this.strategy(trial.chosen)) {
@@ -132,6 +130,12 @@ export class Desk {
     }
     return trial;
   }
+
+  /** The name of the strategy that is tried. For one instrument, what it follows is one too. */
+  readonly tried = $derived.by(() => {
+    const { chosen = "", symbol = "" } = this.trial ?? {};
+    return chosen === OWN && !(symbol in GROUPS) ? this.followed(symbol) : chosen;
+  });
 
   /** The name of the strategy an instrument follows. Empty is the built-in rule. */
   followed(symbol: string): string {
