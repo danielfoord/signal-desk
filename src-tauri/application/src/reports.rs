@@ -35,7 +35,10 @@ pub enum Tested<'a> {
 #[serde(rename_all = "snake_case")]
 pub enum Group {
     Watchlist(Timeframe),
-    /// The rotation's funds, on their daily candles and with its costs.
+    /// All of the rotation's funds with a strategy, on their daily candles and with its costs. What the rotation says has no part
+    /// in it.
+    Funds,
+    /// The rotation itself, month by month. No strategy has a part in it.
     Rotation,
 }
 
@@ -52,6 +55,8 @@ pub struct Terms {
     pub financing_bps: Option<f64>,
     /// Whether every instrument in the test may go short.
     pub short: Option<bool>,
+    /// How many funds the rotation holds at once.
+    pub hold: Option<usize>,
 }
 
 impl Terms {
@@ -59,6 +64,7 @@ impl Terms {
         settings.sizing = self.sizing.unwrap_or(settings.sizing);
         settings.funds = self.funds.unwrap_or(settings.funds);
         settings.strategy = self.built_in.unwrap_or(settings.strategy);
+        settings.rotation.hold = self.hold.unwrap_or(settings.rotation.hold);
         settings.rotation.cost_bps = self.cost_bps.unwrap_or(settings.rotation.cost_bps);
         for Instrument { costs, short, .. } in &mut settings.instruments {
             *short = self.short.or(*short);
@@ -253,7 +259,7 @@ impl Desk {
         let now = self.clock.now();
         let (instruments, timeframe) = match group {
             Group::Watchlist(timeframe) => (settings.instruments.clone(), timeframe),
-            Group::Rotation => {
+            Group::Funds => {
                 let funds = settings.rotation.symbols.iter().map(|s| {
                     let mut fund = Self::fund(s, settings.rotation.cost_bps);
                     fund.short = terms.short;
@@ -262,12 +268,13 @@ impl Desk {
                 });
                 (funds.collect(), Timeframe::D1)
             }
+            Group::Rotation => return self.backtest_rotation(settings, last),
         };
         let (mut ready, mut left_out) = (Vec::new(), Vec::new());
         for instrument in &instruments {
             let candles = || match group {
                 Group::Watchlist(_) => self.series_or_download(&settings, instrument, timeframe),
-                Group::Rotation => Ok(self.fund_candles(&settings, &instrument.symbol, now)?),
+                Group::Funds | Group::Rotation => Ok(self.fund_candles(&settings, &instrument.symbol, now)?),
             };
             match self.prepare(&settings, instrument, timeframe, tested, candles) {
                 Ok(one) => ready.push((instrument, one)),
@@ -281,7 +288,7 @@ impl Desk {
         let mut left_out: Vec<LeftOut> = left_out
             .into_iter()
             .map(|(instrument, e)| {
-                let empty = group == Group::Rotation && matches!(e, AppError::Domain(DomainError::NotEnoughCandles { have: 0, .. }));
+                let empty = group == Group::Funds && matches!(e, AppError::Domain(DomainError::NotEnoughCandles { have: 0, .. }));
                 let why = if empty { "no candles yet: the Rotation screen gets them".into() } else { e.to_string() };
                 LeftOut { symbol: instrument.symbol.to_string(), why }
             })
@@ -308,6 +315,7 @@ impl Desk {
             members: taking_part,
             left_out,
             in_use_pct: shared.in_use_pct,
+            months: Vec::new(),
             report: shared.report,
         })
     }
@@ -438,14 +446,14 @@ mod tests {
             ("MSFT", "no Twelve Data API key: add it in Settings")
         );
         // With nothing left the reason is an error.
-        let none = desk.backtest_together(Group::Rotation, None, Tested::Own(&rules), &Terms::default());
+        let none = desk.backtest_together(Group::Funds, None, Tested::Own(&rules), &Terms::default());
         assert!(matches!(none, Err(AppError::Domain(DomainError::NotEnoughCandles { have: 0, .. }))));
     }
 
     #[test]
     fn the_rotations_funds_share_one_account_too() {
         let (desk, _) = desk(World::sample());
-        let view = desk.backtest_together(Group::Rotation, None, Tested::Own(&with_a_stop()), &Terms::default()).unwrap();
+        let view = desk.backtest_together(Group::Funds, None, Tested::Own(&with_a_stop()), &Terms::default()).unwrap();
         let funds = desk.settings().unwrap().rotation.symbols;
         assert_eq!(view.members.iter().map(|m| m.part.symbol.clone()).collect::<Vec<_>>(), funds);
     }
@@ -516,7 +524,7 @@ mod tests {
         let (desk, _) = desk(World::sample());
         let rules = with_a_stop();
         let total = |terms: Terms| {
-            let view = desk.backtest_together(Group::Rotation, None, Tested::Own(&rules), &terms).unwrap();
+            let view = desk.backtest_together(Group::Funds, None, Tested::Own(&rules), &terms).unwrap();
             view.report.stats.unwrap().total_return_pct
         };
         let usual = total(Terms::default());

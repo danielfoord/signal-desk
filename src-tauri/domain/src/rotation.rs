@@ -3,9 +3,11 @@
 
 use crate::{
     DomainError,
-    backtest::{Point, yearly_pct},
+    backtest::{Balance, Funds, Outcome, Part, Point, Shared, Trade, yearly_pct},
     market::{Series, Symbol, Timeframe},
     portable::session::{day_of, session_length},
+    sizing::Size,
+    strategy::Stance,
 };
 use chrono::{Datelike, Days, Months, NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
@@ -50,6 +52,20 @@ impl Rotation {
             return fail("costs run from 0 to 1000");
         }
         Ok(())
+    }
+
+    /// What it does, a sentence for each part.
+    pub fn sentences(&self) -> Vec<String> {
+        vec![
+            format!(
+                "At the first open of each month it holds the best {} of {} funds, an equal share in each",
+                self.hold,
+                self.symbols.len()
+            ),
+            "Best is the highest average return over 3, 6 and 12 months, by the candles before that month".into(),
+            "The share of one that has fallen, or is under its 200-day average, stays in cash".into(),
+            "It never goes short, and has no stops: a fund is held until a month leaves it out".into(),
+        ]
     }
 }
 
@@ -178,44 +194,140 @@ struct Share {
     held: Vec<Symbol>,
 }
 
-/// The result of trading at the first open of each. Every member's money is levelled then, and costs are paid on what changes hands.
-fn follow(members: &Members, shares: Vec<Share>, against: &Symbol, cost_bps: f64) -> Track {
-    let Some(first) = shares.first().map(|s| s.from) else { return Track::default() };
+/// How the shares went, and what became of the money.
+struct Followed {
+    from: NaiveDate,
+    months: Vec<Month>,
+    outcome: Outcome,
+}
+
+/// A fund from the open it was bought at to the one it is sold at. It is topped up or trimmed on the way.
+struct Holding {
+    units: f64,
+    /// The price that its gain is counted up to.
+    price: f64,
+    entry: NaiveDate,
+    entry_price: f64,
+    /// The day it was bought, counted from the first.
+    entry_index: usize,
+    stake: f64,
+    share_pct: f64,
+    gain: f64,
+    account_pct: f64,
+}
+
+impl Holding {
+    /// Counts its gain up to this price. `account` is what the account was worth when the shares were last levelled.
+    fn value(&mut self, price: f64, account: f64) {
+        let made = self.units * (price - self.price);
+        self.gain += made;
+        self.account_pct += made / account * 100.0;
+        self.price = price;
+    }
+
+    fn pay(&mut self, cost: f64, account: f64) {
+        self.gain -= cost;
+        self.account_pct -= cost / account * 100.0;
+    }
+
+    /// `cost` is that of an order, as a part of what is traded.
+    fn trade(self, symbol: Symbol, day: NaiveDate, index: usize, cost: f64, open: bool) -> Trade {
+        let change = self.price / self.entry_price;
+        let paid = cost * if open { 1.0 } else { 1.0 + change };
+        Trade {
+            symbol,
+            side: Stance::Long,
+            entry_time: self.entry.into(),
+            entry_price: self.entry_price,
+            exit_time: day.into(),
+            exit_price: self.price,
+            bars: index - self.entry_index,
+            return_pct: (change - 1.0 - paid) * 100.0,
+            // Nothing sells it before the month is over, so all of it is at risk.
+            size: Some(Size { stop: 0.0, position_pct: self.share_pct, risk_pct: self.share_pct }),
+            account_pct: Some(self.account_pct),
+            stake: Some(self.stake),
+            gain: Some(self.gain),
+            open,
+        }
+    }
+}
+
+/// The result of trading at the first open of each. Every member's money is levelled then, and costs are paid on what changes
+/// hands. What is paid in each month comes in at the same open. None without a candle to trade at.
+fn follow(members: &Members, shares: Vec<Share>, against: &Symbol, cost_bps: f64, funds: &Funds) -> Option<Followed> {
+    let first = shares.first()?.from;
     let days: BTreeSet<NaiveDate> = members.values().flat_map(|s| s.candles()).map(|c| c.time.date()).filter(|d| *d >= first).collect();
+    let mut result = Followed { from: *days.first()?, months: Vec::new(), outcome: Outcome { growth: 1.0, ..Outcome::default() } };
     let mut next = shares.into_iter().peekable();
     let mut at: BTreeMap<&Symbol, usize> =
         members.iter().map(|(symbol, s)| (symbol, s.candles().partition_point(|c| c.time.date() < first))).collect();
-    let (mut cash, mut owned) = (1.0_f64, BTreeMap::<Symbol, f64>::new());
-    let mut units = None;
-    let (mut peak, mut hold_peak, mut started) = (1.0_f64, 1.0_f64, 1.0_f64);
-    let mut result = Track { from: days.first().copied(), ..Track::default() };
-    for day in days {
+    let cost = cost_bps / 10_000.0;
+    let (mut cash, mut owned) = (funds.start, BTreeMap::<Symbol, Holding>::new());
+    // The account at the last close, and when the shares were last levelled.
+    let (mut worth, mut started, mut paid_in) = (funds.start, funds.start, funds.start);
+    // Holding the first member: the price it began at, how many units there are, and what couldn't buy any yet.
+    let (mut base, mut units, mut idle) = (None, 0.0, funds.start);
+    let (mut peak, mut hold_peak, mut hold_before) = (1.0_f64, 1.0_f64, 1.0_f64);
+    let mut current = month_of(result.from.into());
+    let last = days.len() - 1;
+    for (index, day) in days.into_iter().enumerate() {
         // The open of the day, or the last close where there was no trading.
         let open = |symbol: &Symbol| {
             let (i, candles) = (*at.get(symbol)?, members.get(symbol)?.candles());
             candles.get(i).filter(|c| c.time.date() == day).map(|c| c.open).or_else(|| Some(candles.get(i.checked_sub(1)?)?.close))
         };
-        if units.is_none() {
-            units = open(against).map(|price| 1.0 / price);
+        let month = month_of(day.into());
+        let paid = if std::mem::replace(&mut current, month) == month { 0.0 } else { funds.monthly };
+        let at_open = cash + owned.iter().filter_map(|(s, h)| Some(h.units * open(s)?)).sum::<f64>();
+        cash += paid;
+        paid_in += paid;
+        idle += paid;
+        if let Some(price) = open(against) {
+            base = base.or(Some(price));
+            units += std::mem::take(&mut idle) / price;
         }
         let mut due = None;
         while let Some(share) = next.next_if(|s| s.from <= day) {
             due = Some(share);
         }
         if let Some(share) = due {
-            let worth = cash + owned.iter().filter_map(|(s, n)| Some(n * open(s)?)).sum::<f64>();
             if let Some(month) = result.months.last_mut() {
-                month.return_pct = (worth / started - 1.0) * 100.0;
+                month.return_pct = (at_open / started - 1.0) * 100.0;
             }
-            started = worth;
-            let wanted: BTreeMap<Symbol, f64> =
-                share.held.iter().filter_map(|s| Some((s.clone(), worth / share.shares as f64 / open(s)?))).collect();
-            let symbols: BTreeSet<&Symbol> = owned.keys().chain(wanted.keys()).collect();
-            let amount = |of: &BTreeMap<Symbol, f64>, s: &Symbol| of.get(s).copied().unwrap_or(0.0);
-            let traded: f64 = symbols.into_iter().filter_map(|s| Some((amount(&wanted, s) - amount(&owned, s)).abs() * open(s)?)).sum();
-            let spent: f64 = wanted.iter().filter_map(|(s, n)| Some(n * open(s)?)).sum();
-            cash = worth - spent - traded * cost_bps / 10_000.0;
-            owned = wanted;
+            for (symbol, holding) in &mut owned {
+                if let Some(price) = open(symbol) {
+                    holding.value(price, started);
+                }
+            }
+            started = at_open + paid;
+            let each = started / share.shares as f64;
+            let share_pct = 100.0 / share.shares as f64;
+            for symbol in owned.keys().filter(|s| !share.held.contains(s)).cloned().collect::<Vec<_>>() {
+                let mut sold = owned.remove(&symbol).expect("it is one of them");
+                let worth = sold.units * sold.price;
+                sold.pay(worth * cost, started);
+                cash += worth * (1.0 - cost);
+                result.outcome.trades.push(sold.trade(symbol, day, index, cost, false));
+            }
+            for symbol in &share.held {
+                let Some(price) = open(symbol) else { continue };
+                let holding = owned.entry(symbol.clone()).or_insert(Holding {
+                    units: 0.0,
+                    price,
+                    entry: day,
+                    entry_price: price,
+                    entry_index: index,
+                    stake: each,
+                    share_pct,
+                    gain: 0.0,
+                    account_pct: 0.0,
+                });
+                let more = each - holding.units * price;
+                holding.pay(more.abs() * cost, started);
+                holding.units = each / price;
+                cash -= more + more.abs() * cost;
+            }
             result.months.push(Month { month: share.month, held: share.held, shares: share.shares, return_pct: 0.0 });
         }
         for (symbol, i) in &mut at {
@@ -224,56 +336,126 @@ fn follow(members: &Members, shares: Vec<Share>, against: &Symbol, cost_bps: f64
             }
         }
         let close = |symbol: &Symbol| Some(members.get(symbol)?.candles().get(at.get(symbol)?.checked_sub(1)?)?.close);
-        let worth = cash + owned.iter().filter_map(|(s, n)| Some(n * close(s)?)).sum::<f64>();
-        let hold = units.and_then(|n| Some(n * close(against)?)).unwrap_or(1.0);
-        peak = peak.max(worth);
+        let invested = owned.iter().filter_map(|(s, h)| Some(h.units * close(s)?)).sum::<f64>();
+        // What is paid in is no gain: up to the open it is the money that was there, and from then on all of it.
+        let step = at_open / worth * ((cash + invested) / (at_open + paid));
+        worth = cash + invested;
+        let hold = base.and_then(|base| Some(close(against)? / base)).unwrap_or(1.0);
+        let done = &mut result.outcome;
+        done.growth *= step;
+        done.returns.push(step - 1.0);
+        peak = peak.max(done.growth);
+        let drawdown = 1.0 - done.growth / peak;
+        done.max_drawdown = done.max_drawdown.max(drawdown);
+        done.hold_pct = (hold - 1.0) * 100.0;
+        done.hold_returns.push(hold / std::mem::replace(&mut hold_before, hold) - 1.0);
         hold_peak = hold_peak.max(hold);
-        result.worst_drop_pct = result.worst_drop_pct.max((1.0 - worth / peak) * 100.0);
-        result.hold_worst_drop_pct = result.hold_worst_drop_pct.max((1.0 - hold / hold_peak) * 100.0);
+        done.hold_drawdown = done.hold_drawdown.max(1.0 - hold / hold_peak);
+        done.held += usize::from(!owned.is_empty());
+        done.in_use_pct += invested / worth * 100.0;
+        done.balance.push(Balance { paid_in, value: worth, hold: idle + units * close(against).unwrap_or(0.0) });
+        done.curve.push(Point {
+            time: day.into(),
+            strategy_pct: (done.growth - 1.0) * 100.0,
+            buy_hold_pct: done.hold_pct,
+            drawdown_pct: drawdown * 100.0,
+        });
         if let Some(month) = result.months.last_mut() {
             month.return_pct = (worth / started - 1.0) * 100.0;
         }
-        result.curve.push(Point {
-            time: day.into(),
-            strategy_pct: (worth - 1.0) * 100.0,
-            buy_hold_pct: (hold - 1.0) * 100.0,
-            drawdown_pct: (1.0 - worth / peak) * 100.0,
-        });
+        if index == last {
+            for (symbol, mut holding) in std::mem::take(&mut owned) {
+                holding.value(close(&symbol).unwrap_or(holding.price), started);
+                result.outcome.trades.push(holding.trade(symbol, day, index, cost, true));
+            }
+        }
     }
-    if let Some(last) = result.curve.last() {
-        let years = result.curve.len() as f64 / 252.0;
-        (result.total_pct, result.hold_total_pct) = (last.strategy_pct, last.buy_hold_pct);
-        result.yearly_pct = yearly_pct(1.0 + result.total_pct / 100.0, years);
-        result.hold_yearly_pct = yearly_pct(1.0 + result.hold_total_pct / 100.0, years);
-    }
-    result
+    result.outcome.in_use_pct /= result.outcome.returns.len() as f64;
+    result.outcome.trades.sort_by_key(|t| t.entry_time);
+    Some(result)
 }
 
-/// What it would have done, from the first month that the first member can be ranked in.
+/// The trading days in a year.
+const YEAR: f64 = 252.0;
+
+impl From<Followed> for Track {
+    fn from(Followed { from, months, outcome }: Followed) -> Self {
+        let years = outcome.returns.len() as f64 / YEAR;
+        Self {
+            from: Some(from),
+            total_pct: (outcome.growth - 1.0) * 100.0,
+            yearly_pct: yearly_pct(outcome.growth, years),
+            worst_drop_pct: outcome.max_drawdown * 100.0,
+            hold_total_pct: outcome.hold_pct,
+            hold_yearly_pct: yearly_pct(1.0 + outcome.hold_pct / 100.0, years),
+            hold_worst_drop_pct: outcome.hold_drawdown * 100.0,
+            months,
+            curve: outcome.curve,
+        }
+    }
+}
+
+/// One share a month, decided by what came before it, from the first month that the first member can be ranked in.
+fn every_month(members: &Members, rotation: &Rotation) -> Vec<Share> {
+    let candles = rotation.symbols.first().and_then(|s| members.get(s)).map_or(&[][..], Series::candles);
+    let Some((ready, last)) = candles.get(LOOKS_BACK[LOOKS_BACK.len() - 1]).zip(candles.last()) else { return Vec::new() };
+    let first = month_of(ready.time) + Months::new(1);
+    let months = (0..).map(|n| first + Months::new(n)).take_while(|month| *month <= last.time.date());
+    let share =
+        |month| Share { from: month, month, shares: rotation.hold, held: held(&decide(members, &rotation.symbols, rotation.hold, month)) };
+    months.map(share).collect()
+}
+
+/// Only the percentages count here, so any amount will do.
+const ONE: Funds = Funds { start: 1.0, monthly: 0.0 };
+
+/// What it would have done, month by month.
 pub fn backtest(members: &Members, rotation: &Rotation) -> Track {
     let Some(against) = rotation.symbols.first() else { return Track::default() };
-    let candles = members.get(against).map_or(&[][..], Series::candles);
-    let Some(ready) = candles.get(LOOKS_BACK[LOOKS_BACK.len() - 1]) else { return Track::default() };
-    let last = candles[candles.len() - 1].time;
-    let first = month_of(ready.time) + Months::new(1);
-    let shares = (0..)
-        .map(|n| first + Months::new(n))
-        .take_while(|month| *month <= last.date())
-        .map(|month| Share {
-            from: month,
-            month,
-            shares: rotation.hold,
-            held: held(&decide(members, &rotation.symbols, rotation.hold, month)),
-        })
-        .collect();
-    follow(members, shares, against, rotation.cost_bps)
+    follow(members, every_month(members, rotation), against, rotation.cost_bps, &ONE).map(Track::from).unwrap_or_default()
+}
+
+/// The same with money in the account, and with every trade. `last` limits it to that many of the latest days. None without a
+/// year of candles of the first member.
+pub fn backtest_account(members: &Members, rotation: &Rotation, last: Option<usize>, funds: &Funds) -> Option<(Shared, Vec<Month>)> {
+    let mut shares = every_month(members, rotation);
+    let first = shares.first()?.from;
+    if let Some(last) = last {
+        let days: BTreeSet<NaiveDate> = members.values().flat_map(|s| s.candles()).map(|c| c.time.date()).filter(|d| *d >= first).collect();
+        if let Some(start) = days.iter().rev().nth(last.max(1) - 1) {
+            // It begins with what the month under way held.
+            shares.drain(..shares.partition_point(|s| s.from <= *start).saturating_sub(1));
+            shares[0].from = *start;
+        }
+    }
+    let Followed { from, months, outcome } = follow(members, shares, rotation.symbols.first()?, rotation.cost_bps, funds)?;
+    let part = |(symbol, series): (&Symbol, &Series)| {
+        let trades = outcome.trades.iter().filter(|t| t.symbol == *symbol);
+        Part {
+            symbol: symbol.clone(),
+            from: series.candles().iter().map(|c| c.time).find(|t| t.date() >= from),
+            trades: trades.clone().count(),
+            no_room: 0,
+            without_stop: 0,
+            account_pct: trades.filter_map(|t| t.account_pct).sum(),
+        }
+    };
+    let known = rotation.symbols.iter().filter_map(|s| members.get_key_value(s)).filter(|(_, series)| can_be_ranked(series));
+    let parts = known.map(part).collect();
+    let in_use_pct = outcome.in_use_pct;
+    Some((Shared { report: outcome.report(|_| YEAR), parts, in_use_pct }, months))
+}
+
+/// Whether there is a year of candles to rank it by.
+pub fn can_be_ranked(series: &Series) -> bool {
+    series.len() > LOOKS_BACK[LOOKS_BACK.len() - 1]
 }
 
 /// What came of what was said at the time.
 pub fn outcome(members: &Members, entries: &[Entry], rotation: &Rotation) -> Track {
     let Some(against) = rotation.symbols.first() else { return Track::default() };
     let shares = entries.iter().map(|e| Share { from: e.from(), month: e.month, shares: e.shares.max(1), held: e.held.clone() }).collect();
-    follow(members, shares, against, rotation.cost_bps)
+    follow(members, shares, against, rotation.cost_bps, &ONE).map(Track::from).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -360,6 +542,49 @@ mod tests {
         let paid = backtest(&members, &Rotation { cost_bps: 100.0, ..rotation(&["A", "B"], 1) });
         assert!((one.total_pct - paid.total_pct - (1.0 + one.total_pct / 100.0)).abs() < 0.02, "{} {}", one.total_pct, paid.total_pct);
         assert_eq!(backtest(&members, &rotation(&["C", "A"], 1)), Track::default());
+    }
+
+    #[test]
+    fn the_account_follows_each_months_picks() {
+        // B leads until it turns. A takes its place in the month after it falls behind.
+        let turn = date(2024, 4, 1);
+        let members: Members = [(symbol("A"), steady(0.001, 520)), (symbol("B"), moving(0.003, 520, turn, -0.01))].into();
+        let rotation = Rotation { cost_bps: 10.0, ..rotation(&["A", "B"], 1) };
+        let funds = Funds { start: 1_000.0, monthly: 100.0 };
+        let (shared, months) = backtest_account(&members, &rotation, None, &funds).unwrap();
+        let report = &shared.report;
+        let picks: Vec<_> = months.iter().map(|m| m.held.iter().map(Symbol::as_str).collect::<String>()).collect();
+        assert!(picks.starts_with(&["B".into(), "B".into(), "B".into(), "B".into()]) && picks.last().unwrap() == "A", "{picks:?}");
+        // A trade for each fund it changed to, from the first open of one month to that of another.
+        assert_eq!(report.trades.iter().map(|t| (t.symbol.as_str(), t.open)).collect::<Vec<_>>(), [("B", false), ("A", true)]);
+        assert_eq!(report.trades[0].entry_time.date(), date(2024, 1, 1));
+        assert_eq!(report.trades[0].exit_time, report.trades[1].entry_time);
+        let changed = months.iter().find(|m| m.held == [symbol("A")]).unwrap().month;
+        assert_eq!(month_of(report.trades[1].entry_time), changed);
+        // The trades add up to what the account made.
+        let last = report.balance.last().unwrap();
+        let made: f64 = report.trades.iter().filter_map(|t| t.gain).sum();
+        assert_eq!(last.paid_in, 1_000.0 + 100.0 * (months.len() - 1) as f64);
+        assert!((last.value - last.paid_in - made).abs() < 1e-6, "{} {} {made}", last.value, last.paid_in);
+        // The Rotation screen's backtest is the same but for the money.
+        let bare = backtest_account(&members, &rotation, None, &Funds { monthly: 0.0, ..funds }).unwrap().0.report.stats.unwrap();
+        let track = backtest(&members, &rotation);
+        assert!((bare.total_return_pct - track.total_pct).abs() < 1e-9 && (bare.cagr_pct - track.yearly_pct).abs() < 1e-9);
+        assert!((bare.buy_hold_pct - track.hold_total_pct).abs() < 1e-9);
+        // What is paid in is no gain, but for the costs of putting it to work.
+        assert!((report.stats.as_ref().unwrap().total_return_pct - bare.total_return_pct).abs() < 0.2);
+    }
+
+    #[test]
+    fn a_shorter_test_starts_with_the_month_under_way() {
+        let members: Members = [(symbol("A"), steady(0.001, 520)), (symbol("B"), steady(0.0005, 520))].into();
+        let tested = |last| backtest_account(&members, &rotation(&["A", "B"], 1), last, &Funds::default()).unwrap();
+        let (some, months) = tested(Some(30));
+        // Its last day is 27 December 2024, so thirty of them reach back into November.
+        assert_eq!((some.report.curve.len(), months.iter().map(|m| m.month.month()).collect::<Vec<_>>()), (30, vec![11, 12]));
+        assert_eq!(some.report.trades[0].entry_time, some.report.curve[0].time);
+        assert_eq!(tested(Some(100_000)).0, tested(None).0);
+        assert!(backtest_account(&[(symbol("A"), steady(0.001, 200))].into(), &rotation(&["A"], 1), None, &Funds::default()).is_none());
     }
 
     #[test]

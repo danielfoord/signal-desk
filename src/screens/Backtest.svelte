@@ -65,6 +65,8 @@
   /** What those were for. */
   let beforeOf = "";
   let tab = $state<"trades" | "code">("trades");
+  /** The same for the rotation, which has months and no code. */
+  let picks = $state(true);
   /** Whether the curve is in money or in percent. */
   let pounds = $state(true);
   /** The code of a strategy that isn't written in code, once it is there. */
@@ -75,16 +77,23 @@
 
   const stats = $derived(result?.stats);
   const together = $derived(result && "members" in result ? result : null);
+  /** What the rotation asked for each month, newest first. */
+  const months = $derived((together?.months ?? []).map((m, i, all) => {
+    const before = all[i - 1]?.held ?? [];
+    return { ...m, buy: m.held.filter((s) => !before.includes(s)), keep: m.held.filter((s) => before.includes(s)), sell: before.filter((s) => !m.held.includes(s)), cash: m.shares - m.held.length };
+  }).reverse());
   const noRoom = $derived(together?.members.reduce((sum, m) => sum + m.no_room, 0) ?? 0);
   const group = $derived(trial.symbol in GROUPS ? (trial.symbol as keyof typeof GROUPS) : null);
-  const own = $derived(trial.chosen === OWN && group !== null);
+  /** The rotation itself. Its picks decide, so no strategy, size or timeframe has a part in it. */
+  const rotation = $derived(group === "*rotation");
+  const own = $derived(trial.chosen === OWN && group !== null && !rotation);
   /** The strategy as it is changed here. None is the built-in rule. */
-  const rules = $derived<T.Rules | null>(trial.edited[desk.tried] ?? desk.strategy(desk.tried));
-  const edited = $derived(trial.edited[desk.tried] !== undefined);
+  const rules = $derived<T.Rules | null>(rotation ? null : (trial.edited[desk.tried] ?? desk.strategy(desk.tried)));
+  const edited = $derived(!rotation && trial.edited[desk.tried] !== undefined);
   const within = $derived(withinTheDay(rules) && minutesOf(trial.timeframe) > 30);
   /** Choices that don't go together. They stay as they were made: the user says which one changes. */
   const clash = $derived.by((): { why: string; use?: T.Timeframe } | null => {
-    if (group === "*rotation") {
+    if (group === "*funds") {
       if (own) return { why: "The rotation’s funds follow no strategy of their own. Choose one above." };
       if (trial.timeframe !== "1day") return { why: "The rotation’s funds only have daily candles.", use: "1day" };
       return refused ? { why: `${refused}. The rotation’s funds only have daily ones, so choose another strategy.` } : null;
@@ -96,20 +105,21 @@
   /** Those tested that may not go short. */
   const shortless = $derived.by(() => {
     if (trial.terms.short !== undefined) return trial.terms.short ? [] : [group ? "all" : trial.symbol];
-    if (group === "*rotation") return ["the rotation’s funds"];
+    if (group === "*funds") return ["the rotation’s funds"];
     const tested = group ? (desk.settings?.instruments ?? []) : instrument ? [instrument] : [];
     return tested.filter((i) => !(i.short ?? i.class !== "stock")).map((i) => i.symbol);
   });
-  const costs = $derived(group === "*rotation" ? { cost_bps: desk.settings!.rotation.cost_bps, financing_bps: 0 } : group ? null : (instrument ?? null));
+  const costs = $derived(rotation || group === "*funds" ? { cost_bps: desk.settings!.rotation.cost_bps, financing_bps: 0 } : group ? null : (instrument ?? null));
   const account = $derived(stats && result ? inMoney(result) : null);
   const was = $derived(before?.money);
   const rows = $derived(stats ? figures(stats, together) : []);
   /** Something was changed, and it made no difference. Said out loud, or the test seems not to have run. */
   const nothing = $derived(before !== null && !stale && JSON.stringify([rows, account]) === JSON.stringify([before.rows, before.money]));
 
-  /** The terms that count here: the numbers of the built-in rule only do where it is what is tested. */
+  /** The terms that count here: the numbers of the built-in rule only do where it is what is tested, and the rotation has its own. */
   function terms(): T.Terms {
-    const { built_in, ...others } = $state.snapshot(trial.terms);
+    const { built_in, hold, ...others } = $state.snapshot(trial.terms);
+    if (rotation) return Object.fromEntries(Object.entries({ funds: others.funds, cost_bps: others.cost_bps, hold }).filter(([, value]) => value !== undefined));
     return built_in && !rules && !own ? { ...others, built_in } : others;
   }
 
@@ -120,16 +130,17 @@
         result = null;
         return;
       }
-      const { symbol, timeframe, last } = trial;
+      const { symbol, last } = trial;
+      const timeframe = rotation ? "1day" : trial.timeframe;
       const name = `${group ? GROUPS[group] : symbol} ${timeframeName(timeframe)}`;
       const of = $state.snapshot(rules) as T.Rules | null;
-      const unchanged = $state.snapshot(desk.strategy(desk.tried)) as T.Rules | null;
+      const unchanged = rotation ? null : ($state.snapshot(desk.strategy(desk.tried)) as T.Rules | null);
       const on = terms();
       const compare = edited || Object.keys(on).length > 0;
       const candles = last || null;
       const run = (rules: T.Rules | null, terms: T.Terms) =>
         group
-          ? desk.api.backtestTogether(group === "*rotation" ? "rotation" : { watchlist: timeframe }, candles, own ? "followed" : rules, terms)
+          ? desk.api.backtestTogether(group === "*watchlist" ? { watchlist: timeframe } : group === "*funds" ? "funds" : "rotation", candles, own ? "followed" : rules, terms)
           : desk.api.backtest(symbol, timeframe, candles, rules, terms);
       const found = edited && of?.code !== undefined ? await desk.api.checkStrategy(of) : null;
       if (again) return;
@@ -206,7 +217,7 @@
   /** Has signals go by the costs that were tried. Those of a whole watchlist differ, so they are only for a test. */
   function saveCosts(settings: T.Settings) {
     const { cost_bps, financing_bps } = trial.terms;
-    if (group === "*rotation") settings.rotation.cost_bps = cost_bps ?? settings.rotation.cost_bps;
+    if (rotation || group === "*funds") settings.rotation.cost_bps = cost_bps ?? settings.rotation.cost_bps;
     for (const i of settings.instruments) {
       if (i.symbol !== trial.symbol) continue;
       i.cost_bps = cost_bps ?? i.cost_bps;
@@ -214,11 +225,11 @@
     }
   }
   /** The rotation has no setting for what holding overnight costs. */
-  const costsCanBeSaved = $derived(group ? group === "*rotation" && trial.terms.cost_bps !== undefined : true);
+  const costsCanBeSaved = $derived(group ? group !== "*watchlist" && trial.terms.cost_bps !== undefined : true);
 
   /** Writes out what isn't code yet, while its code is looked at. */
   $effect(() => {
-    if (tab !== "code" || own || rules?.code !== undefined) return;
+    if (tab !== "code" || own || rotation || rules?.code !== undefined) return;
     let stale = false;
     desk.api.strategyCode($state.snapshot(rules) as T.Rules | null, terms().built_in).then(
       (found) => { if (!stale) shown = found.code ?? ""; },
@@ -244,14 +255,22 @@
       </select>
     </label>
     <label class="cap">Strategy
+      {#if rotation}
+        <select class="strategy" disabled><option value={trial.chosen}>None: the rotation decides</option></select>
+      {:else}
       <select class="strategy" bind:value={trial.chosen} onchange={choose}>
         <StrategyOptions {desk} own={group ? "What each one follows" : `What it follows: ${desk.followed(trial.symbol) || "Built-in trend rule"}`} minutes={minutesOf(trial.timeframe)} />
       </select>
+      {/if}
     </label>
     <label class="cap">Timeframe
+      {#if rotation}
+        <select disabled><option value={trial.timeframe}>1D</option></select>
+      {:else}
       <select bind:value={trial.timeframe} onchange={choose}>
         {#each timeframes as t (t)}<option value={t}>{timeframeName(t)}</option>{/each}
       </select>
+      {/if}
     </label>
     <label class="cap">Period
       <select bind:value={trial.last} onchange={choose}>
@@ -264,7 +283,7 @@
     <span class={["mono", { down: fault }]} aria-live="polite">{ran}</span>
   </div>
   <div class="columns">
-    <TestInputs {desk} {rules} {own} {costs} {result} instrument={group ? null : (instrument ?? null)} {shortless} onchange={soon} onedit={edit} savecosts={costsCanBeSaved ? saveCosts : null} />
+    <TestInputs {desk} {rules} {own} {rotation} {costs} {result} instrument={group ? null : (instrument ?? null)} {shortless} onchange={soon} onedit={edit} savecosts={costsCanBeSaved ? saveCosts : null} />
     <div class="centre">
       {#if result?.stats}
         {#if account}
@@ -296,10 +315,35 @@
         </p>
       {/if}
       <div class="tabs" role="tablist">
-        <button role="tab" class="quiet" aria-selected={tab === "trades"} onclick={() => (tab = "trades")}>Trades</button>
-        <button role="tab" class="quiet" aria-selected={tab === "code"} onclick={() => (tab = "code")}>Code</button>
+        {#if rotation}
+          <button role="tab" class="quiet" aria-selected={picks} onclick={() => (picks = true)}>Months</button>
+          <button role="tab" class="quiet" aria-selected={!picks} onclick={() => (picks = false)}>Trades</button>
+        {:else}
+          <button role="tab" class="quiet" aria-selected={tab === "trades"} onclick={() => (tab = "trades")}>Trades</button>
+          <button role="tab" class="quiet" aria-selected={tab === "code"} onclick={() => (tab = "code")}>Code</button>
+        {/if}
       </div>
-      {#if tab === "code"}
+      {#if rotation && picks}
+        <section class={{ stale }} aria-label="Months">
+          {#if together}
+          <table>
+            <thead><tr><th class="l">Month</th><th class="l">Buy</th><th class="l">Keep</th><th class="l">Sell</th><th>In cash</th><th>Return</th></tr></thead>
+            <tbody>
+              {#each months as m (m.month)}
+                <tr>
+                  <td class="mono l">{m.month.slice(0, 7)}</td>
+                  <td class="l up">{m.buy.join(", ")}</td>
+                  <td class="l">{m.keep.join(", ")}</td>
+                  <td class="l down">{m.sell.join(", ")}</td>
+                  <td class="num">{m.cash ? `${m.cash} of ${m.shares}` : ""}</td>
+                  <td class="num {m.return_pct < 0 ? 'down' : 'up'}">{percent(m.return_pct)}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+          {/if}
+        </section>
+      {:else if tab === "code" && !rotation}
         <section class="code" aria-label="Code">
           {#if own}
             <p class="muted">Each instrument follows its own strategy. Choose one above to see its code.</p>
@@ -368,23 +412,24 @@
             {#each against(stats) as [name, mine, held] (name)}<tr><td class="muted">{name}</td><td class="num">{mine}</td><td class="num">{held}</td></tr>{/each}
           </tbody>
         </table>
-        <p class="muted verdict">Buy and hold puts all of the account in{together ? ", in equal parts" : ""}, and pays no costs. Sharpe is the return for the ups and downs it took: higher is better.</p>
+        <p class="muted verdict">Buy and hold puts all of the account in{rotation ? ` ${desk.settings?.rotation.symbols[0]}` : together ? ", in equal parts" : ""}, and pays no costs. Sharpe is the return for the ups and downs it took: higher is better.</p>
         <p class="muted verdict">
-          Of the whole account, costs included, without Claude or news blackouts. Every position is sized by what the account is worth by then, so gains compound. Exchange rates are left out.
-          {#if result && stats.worst_loss_pct > result.sizing.risk_pct}The worst loss went past the risk of {result.sizing.risk_pct}%, by costs or a price beyond the stop.{/if}
+          {#if rotation}Of the whole account, costs included. The shares are levelled at the first open of each month, when what you add goes in too, so gains compound. Exchange rates are left out. The list of funds is the one you have now: picking it with hindsight flatters the past.
+          {:else}Of the whole account, costs included, without Claude or news blackouts. Every position is sized by what the account is worth by then, so gains compound. Exchange rates are left out.{/if}
+          {#if result && !rotation && stats.worst_loss_pct > result.sizing.risk_pct}The worst loss went past the risk of {result.sizing.risk_pct}%, by costs or a price beyond the stop.{/if}
           {#if stats.trades < 30}{stats.trades} trades is a small sample.{/if}
         </p>
       {/if}
       {#if together}
         <div class="ph"><h2>In the account</h2></div>
         <table aria-label="In the account">
-          <thead><tr><th class="l">Instrument</th><th>Trades</th><th>No room</th><th>Account</th></tr></thead>
+          <thead><tr><th class="l">Instrument</th><th>Trades</th>{#if !rotation}<th>No room</th>{/if}<th>Account</th></tr></thead>
           <tbody>
             {#each together.members as m (m.symbol)}
               <tr>
                 <td class="l">{m.symbol}{#if !together.strategy}<span class="muted own">{m.strategy}</span>{/if}</td>
                 <td class="num">{m.trades}</td>
-                <td class="num">{m.no_room}</td>
+                {#if !rotation}<td class="num">{m.no_room}</td>{/if}
                 <td class="num {m.account_pct < 0 ? 'down' : 'up'}">{percent(m.account_pct)}</td>
               </tr>
             {/each}
@@ -397,10 +442,11 @@
         </div>
       {/if}
       {#if result}
-        <div class="ph"><h2>Strategy tested</h2></div>
+        <div class="ph"><h2>{rotation ? "What was tested" : "Strategy tested"}</h2></div>
         <div class="verdict">
           <p><strong>{result.strategy ?? "What each one follows"}</strong></p>
           {#each result.rule as sentence (sentence)}<p class="muted">{sentence}.</p>{/each}
+          {#if group === "*funds"}<p>All of the funds are traded all the time, whatever the rotation says. Its monthly picks are under “{GROUPS["*rotation"]}”.</p>{/if}
           {#if "caveat" in result && result.caveat}<p>{result.caveat}.</p>{/if}
         </div>
       {/if}

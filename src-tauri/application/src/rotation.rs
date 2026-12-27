@@ -1,6 +1,6 @@
 //! The monthly rotation: what to hold, what it did, and the record of what was said. Claude and the news have no say in it.
 
-use crate::{AppError, Desk, PortError, ports::Secret};
+use crate::{AppError, Desk, LeftOut, MemberView, PortError, TogetherView, ports::Secret};
 use chrono::{NaiveDate, NaiveDateTime};
 use serde::Serialize;
 use signaldesk_domain::{
@@ -140,6 +140,34 @@ impl Desk {
             backtest: rotation::backtest(&members, &rotation),
             result: rotation::outcome(&members, &entries, &rotation),
             settings: rotation,
+        })
+    }
+
+    /// The rotation in one account, month by month. `last` limits it to that many of the latest days.
+    pub(crate) fn backtest_rotation(&self, settings: Settings, last: Option<usize>) -> Result<TogetherView, AppError> {
+        let members = self.members(&settings, &[], self.clock.now())?;
+        let Settings { rotation, funds, sizing, .. } = settings;
+        let tested = rotation::backtest_account(&members, &rotation, last, &funds);
+        let (shared, months) = tested.ok_or_else(|| AppError::NoFund(rotation.symbols[0].to_string()))?;
+        let missing = rotation.symbols.iter().filter(|s| !rotation::can_be_ranked(&members[s]));
+        let left_out = missing.map(|s| {
+            let why = if members[s].is_empty() {
+                "no candles yet: the Rotation screen gets them"
+            } else {
+                "it has less than a year of candles, so it can't be ranked"
+            };
+            LeftOut { symbol: s.to_string(), why: why.into() }
+        });
+        Ok(TogetherView {
+            strategy: Some("Monthly rotation".into()),
+            rule: rotation.sentences(),
+            goes_short: false,
+            sizing,
+            left_out: left_out.collect(),
+            members: shared.parts.into_iter().map(|part| MemberView { strategy: "Monthly rotation".into(), part }).collect(),
+            in_use_pct: shared.in_use_pct,
+            months,
+            report: shared.report,
         })
     }
 
@@ -293,6 +321,33 @@ mod tests {
         assert_eq!(desk.update_rotation().unwrap(), RotationUpdate::default());
         assert!(desk.rotation().unwrap().sample && !desk.rotation_is_due().unwrap());
         assert_eq!(world.rotation_record(), []);
+    }
+
+    #[test]
+    fn a_backtest_goes_by_what_it_said_each_month() {
+        use crate::{Group, Terms, Tested};
+        use signaldesk_domain::backtest::Funds;
+        let (desk, _) = desk(World::default());
+        let tested = |terms: Terms| desk.backtest_together(Group::Rotation, None, Tested::Followed, &terms);
+        assert!(tested(Terms::default()).unwrap_err().to_string().contains("Rotation screen"));
+        desk.set_secret(Secret::TwelveDataKey, "k").unwrap();
+        desk.update_rotation().unwrap();
+        let (view, screen) = (tested(Terms::default()).unwrap(), desk.rotation().unwrap());
+        // The same months, funds and returns as on the Rotation screen, and only those funds were traded.
+        assert_eq!(
+            view.months.iter().map(|m| (m.month, &m.held)).collect::<Vec<_>>(),
+            screen.backtest.months.iter().map(|m| (m.month, &m.held)).collect::<Vec<_>>()
+        );
+        assert_eq!(view.months.last().unwrap().held, screen.held.unwrap());
+        assert!(view.report.trades.iter().all(|t| view.months.iter().any(|m| m.held.contains(&t.symbol))));
+        assert!(view.members.iter().any(|m| m.part.trades == 0) && view.left_out.is_empty());
+        let stats = tested(Terms { funds: Some(Funds { start: 500.0, monthly: 0.0 }), ..Terms::default() }).unwrap().report.stats.unwrap();
+        assert!((stats.cagr_pct - screen.backtest.yearly_pct).abs() < 1e-9);
+        // Another number of funds is tried, and not kept.
+        let one = tested(Terms { hold: Some(1), ..Terms::default() }).unwrap();
+        assert!(one.months.iter().all(|m| m.held.len() <= 1) && one.rule[0].contains("the best 1 of 9"));
+        assert_eq!(desk.settings().unwrap().rotation.hold, 3);
+        assert!(tested(Terms { hold: Some(10), ..Terms::default() }).is_err());
     }
 
     #[test]

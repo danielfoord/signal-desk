@@ -46,7 +46,7 @@ export interface Trial {
 /** In place of a strategy's name: what each instrument follows. */
 export const OWN = "*";
 /** Instruments that share one account. No symbol has a star in it. */
-export const GROUPS = { "*watchlist": "Whole watchlist", "*rotation": "Rotation’s funds" };
+export const GROUPS = { "*watchlist": "Whole watchlist", "*rotation": "Rotation, month by month", "*funds": "All the rotation’s funds" };
 
 export class Desk {
   trial = $state<Trial | null>(null);
