@@ -60,14 +60,14 @@ it("tests again as soon as a number changes, beside what it was before", async (
   await type("Risk per trade %", "2");
   // The usual figures are asked for too, once.
   expect((await asked(3)).slice(1)).toEqual([
-    ["AAPL", "1day", null, null, { sizing: { risk_pct: 2, most_pct: 20, total_pct: 5, stop_pct: 5 } }],
+    ["AAPL", "1day", null, null, { sizing: { risk_pct: 2, most_pct: 20, total_pct: 5, stop_pct: 5, leverage: 1 } }],
     ["AAPL", "1day", null, null, {}],
   ]);
   expect(statistics()).toMatch(/Before\s*Now/);
   expect(statistics()).toMatch(/First £1 became\s*£1\.02\s*£1\.03/);
   expect(screen.getByText("was 1")).toBeTruthy();
   await type("Largest position %", "30");
-  expect((await asked(4)).at(-1)?.[4]).toEqual({ sizing: { risk_pct: 2, most_pct: 30, total_pct: 5, stop_pct: 5 } });
+  expect((await asked(4)).at(-1)?.[4]).toEqual({ sizing: { risk_pct: 2, most_pct: 30, total_pct: 5, stop_pct: 5, leverage: 1 } });
   await click("Put back position size");
   expect((await asked(5)).at(-1)?.[4]).toEqual({});
   await waitFor(() => expect(statistics()).not.toContain("Before"));
@@ -129,7 +129,7 @@ it("goes by what holds most of the trades back", async () => {
   api.backtest = async (...of) => ({ ...(await backtest(...of)), held_back: structuredClone(held_back) });
   await click("Run backtest");
   const inputs = screen.getByRole("complementary", { name: "Inputs" });
-  await waitFor(() => expect(inputs.textContent).toContain("The account is full by then: raising it changes nothing."));
+  await waitFor(() => expect(inputs.textContent).toContain("The account is full by then: without more leverage, raising it changes nothing."));
   expect(inputs.textContent).toContain("Raise Largest position too");
   held_back[0]!.signals = 81;
   await click("Run backtest");
@@ -151,6 +151,29 @@ it("offers the largest position that more risk needs, and changes it only when a
   await asked(5);
   expect((await screen.findByText("Capped.")).parentElement!.textContent).toContain("more than the whole account");
   expect(screen.queryByRole("button", { name: /Set Largest/ })).toBeNull();
+});
+
+it("tests leverage, and says what it is held back by, what it costs and what the broker closed", async () => {
+  const { api, backtest } = await open();
+  const inputs = () => screen.getByRole("complementary", { name: "Inputs" }).textContent!;
+  // A position of 12.5% needs nothing borrowed.
+  expect(inputs()).toMatch(/Leverage ×\s*Not reached: raising it changes nothing\./);
+  await type("Risk per trade %", "20");
+  await type("Largest position %", "400");
+  await type("Leverage ×", "2");
+  await waitFor(() => expect(inputs()).toMatch(/Leverage × ?was 1\s*Holds back every trade\./));
+  expect(backtest).toHaveBeenCalledWith("AAPL", "1day", null, null, { sizing: expect.objectContaining({ risk_pct: 20, most_pct: 400, leverage: 2 }) });
+  expect(inputs()).not.toContain("The broker closed");
+  // Shares have no overnight cost in the settings, and borrowing isn't free.
+  expect(inputs()).toContain("Overnight is 0 for AAPL.");
+  await click("Set Overnight to 2.4 bps");
+  await waitFor(() => expect(inputs()).not.toContain("Borrowing is free"));
+  expect(field("Overnight, bps a day").value).toBe("2.4");
+  await type("Leverage ×", "5");
+  await waitFor(() => expect(inputs()).toContain("The broker closed 1 position."));
+  expect(screen.getByRole("region", { name: "Trades" }).textContent).toContain("by broker");
+  await click("Save position size");
+  await waitFor(async () => expect((await api.settings()).sizing.leverage).toBe(5));
 });
 
 it("says which trades got the default stop, and tests another one", async () => {

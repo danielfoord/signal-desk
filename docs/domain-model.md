@@ -33,8 +33,11 @@ Claude gives its judgement and can only hold a new position back.
 | Default stop | The stop of a position whose strategy gives it none: 5% from the close that decides it, until the user says otherwise. The app closes the position at the first close at or past it, and opens none until the strategy wants something else. 0 is none. |
 | Risk | What a position loses at its stop, in percent of the account. A price that jumps past the stop loses more. |
 | Size | How much of the account a position may use: the risk divided by the distance to the stop, up to the largest position. |
-| Limit | What keeps a position from being larger: its risk, the largest position, the risk of all positions, or the account itself. The smallest counts, so raising one can change nothing. |
+| Limit | What keeps a position from being larger: its risk, the largest position, the risk of all positions, or the account with its leverage. The smallest counts, so raising one can change nothing. |
 | Room | What the open positions leave for a new one: of the total risk, and of the account. |
+| Leverage | How many times the account all positions together may be worth. 1 borrows nothing, and is what it is until the user changes it. |
+| Margin | The account's own money that a broker asks for with a position: a thirtieth of what it is worth for major currencies, a twentieth for other currencies and gold, a tenth for other commodities, a fifth for shares. |
+| Close-out | The broker closes every position once the account is down to half the margin they need. |
 | Funds | The money a backtest is made with: what the account starts with, and what is paid in each month. |
 | First £1 | What £1 that was in the account from the start became. What is paid in later is no gain, so this isn't the profit on all that was paid in. |
 | Terms | What one backtest takes in place of the settings: sizes, funds, costs, whether shorts are allowed, how many funds the rotation holds, or the built-in rule's numbers. It changes no signal until the user saves it. |
@@ -69,13 +72,17 @@ Claude gives its judgement and can only hold a new position back.
 10. A month goes on record once every fund has its candles, and stays as it was said. A month that began before the
     rotation was turned on counts from the next open.
 11. A position is sized so that its stop costs at most the risk of one trade, 1% of the account until the user says otherwise.
-    It is never larger than the largest position, 20%, and nothing is borrowed. Without a stop it has no size.
+    It is never larger than the largest position, 20%. Without a stop it has no size.
     Signals, charts and backtests all use the default stop alike.
-12. All open positions together risk at most the total, 5%, and never use more than the account. A new one gets what is
-    left, in the order of the watchlist. This holds for signals and for a backtest of several instruments in one account. One of
+12. All open positions together risk at most the total, 5%, and are never worth more than the account times its leverage. That is
+    1, which borrows nothing, until the user says otherwise, and never more than a UK broker may lend a private customer on the
+    instrument. A new one gets what is left, in the order of the watchlist. This holds for signals and for a backtest of several instruments in one account. One of
     a single instrument has the account to itself.
 13. A signal comes once, when the stance changes. One that found no room isn't offered again when room frees up, and a backtest
     of several instruments misses it too. An instrument that opens a position without a stop is left out of that backtest.
+14. With leverage a backtest watches the margin inside each candle, as if every position reached its worst price at the same
+    time. After a close-out an instrument waits for its next signal. The account never goes below nothing. Interest is the
+    overnight cost, paid on all of a position, and the screen says so where it is 0.
 
 ## Layers
 

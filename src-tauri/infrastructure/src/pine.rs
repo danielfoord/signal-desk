@@ -87,13 +87,14 @@ pub fn script(rules: &Rules, decision: &str, sizing: &Sizing) -> String {
     let mut rest = template.as_str();
     let mut text = String::new();
     let (risk, most) = (format!("{:?}", sizing.risk_pct), format!("{:?}", sizing.most_pct));
-    let default_stop = format!("{:?}", sizing.stop_pct);
+    let (default_stop, leverage) = (format!("{:?}", sizing.stop_pct), format!("{:?}", sizing.leverage));
     let decision = decision.trim_matches('\n').trim_end();
     let given = [
         ("{ABOUT}", about.as_str()),
         ("{NAME}", &name),
         ("{RISK}", &risk),
         ("{MOST}", &most),
+        ("{LEVERAGE}", &leverage),
         ("{DEFAULT_STOP}", &default_stop),
         ("{DECISION}", decision),
     ];

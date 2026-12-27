@@ -82,14 +82,14 @@ impl Desk {
         for instrument in &settings.instruments {
             // One that can't be read says so below.
             if let Ok(Some(size)) = self.held(&settings, instrument, timeframe, &journal) {
-                room.take(size);
+                room.take(size, settings.sizing.leverage_of(instrument));
             }
         }
         for instrument in &settings.instruments {
             match self.analyse_one(&settings, instrument, timeframe, &journal, calendar.as_ref(), review, room) {
                 Ok((outcome, warnings)) => {
                     if let Some(size) = outcome.signal.size {
-                        room.take(size);
+                        room.take(size, settings.sizing.leverage_of(instrument));
                     }
                     report.outcomes.push(outcome);
                     report.problems.extend(warnings.into_iter().map(|e| (instrument.symbol.to_string(), e)));
@@ -141,7 +141,8 @@ impl Desk {
         let plan = settings.plan(instrument);
         let run = self.run_code(plan, instrument, &series, timeframe)?;
         let plan = plan.after(run.as_ref());
-        let proposal = Proposal::from_rule(&series, plan, instrument, timeframe, &settings.sizing)?.within(room);
+        let proposal = Proposal::from_rule(&series, plan, instrument, timeframe, &settings.sizing)?
+            .within(room.at(settings.sizing.leverage_of(instrument)));
         let journalled = journal.iter().find(|s| s.symbol == instrument.symbol && s.timeframe == timeframe && s.time == proposal.time());
         let mut warnings = Vec::new();
         if let (Some(signal), false) = (journalled, settings.sample_data) {
@@ -219,7 +220,9 @@ pub fn describe(s: &Signal) -> String {
                     size.stop, size.position_pct, size.risk_pct
                 )
             }
-            Some(_) => "\n  No room: open positions already use the whole account, or all the risk they may take together".into(),
+            Some(_) => {
+                "\n  No room: open positions already use all of the account that they may, or all the risk they may take together".into()
+            }
             None => "\n  No stop, so no size: nothing limits the loss".into(),
         };
     }

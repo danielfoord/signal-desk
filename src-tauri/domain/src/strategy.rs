@@ -328,7 +328,7 @@ mod tests {
     use super::*;
     use crate::market::fixtures::{series, wave};
 
-    const NO_DEFAULT: Sizing = Sizing { risk_pct: 1.0, most_pct: 20.0, total_pct: 5.0, stop_pct: 0.0 };
+    const NO_DEFAULT: Sizing = Sizing { risk_pct: 1.0, most_pct: 20.0, total_pct: 5.0, stop_pct: 0.0, leverage: 1.0 };
 
     #[test]
     fn a_position_without_a_stop_gets_the_default_one_and_is_closed_by_it() {
