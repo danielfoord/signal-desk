@@ -208,6 +208,9 @@ export interface Stats {
   total_return_pct: number;
   cagr_pct: number;
   buy_hold_pct: number;
+  hold_cagr_pct: number;
+  hold_drawdown_pct: number;
+  hold_sharpe: number;
   max_drawdown_pct: number;
   sharpe: number;
   sortino: number;

@@ -16,7 +16,6 @@
 
   const figures = (stats: T.Stats, together: T.Together | null): [string, string][] => [
     ["Account return", percent(stats.total_return_pct)],
-    ["Buy and hold", percent(stats.buy_hold_pct)],
     ["Return a year", percent(stats.cagr_pct)],
     ["Max drawdown", `${Math.abs(stats.max_drawdown_pct).toFixed(1)}%`],
     ["Sharpe", stats.sharpe.toFixed(2)],
@@ -28,6 +27,14 @@
     ["Profit factor", stats.profit_factor?.toFixed(2) ?? "–"],
     ["Time in market", `${stats.time_in_market_pct.toFixed(0)}%`],
     ...(together ? [["Average in use", `${together.in_use_pct.toFixed(0)}%`] as [string, string]] : []),
+  ];
+
+  /** What to compare a strategy with, on the same candles. */
+  const against = (stats: T.Stats): [string, string, string][] => [
+    ["Return", percent(stats.total_return_pct), percent(stats.buy_hold_pct)],
+    ["Return a year", percent(stats.cagr_pct), percent(stats.hold_cagr_pct)],
+    ["Max drawdown", `${stats.max_drawdown_pct.toFixed(1)}%`, `${stats.hold_drawdown_pct.toFixed(1)}%`],
+    ["Sharpe", stats.sharpe.toFixed(2), stats.hold_sharpe.toFixed(2)],
   ];
 
   type Money = NonNullable<ReturnType<typeof inMoney>>;
@@ -60,15 +67,27 @@
   /** The code of a strategy that isn't written in code, once it is there. */
   let shown = $state<string | null>(null);
   let fault = $state.raw<T.Fault | null>(null);
+  /** Why the strategy can't be tested on candles this long. */
+  let refused = $state("");
 
   const stats = $derived(result?.stats);
   const together = $derived(result && "members" in result ? result : null);
   const noRoom = $derived(together?.members.reduce((sum, m) => sum + m.no_room, 0) ?? 0);
   const group = $derived(trial.symbol in GROUPS ? (trial.symbol as keyof typeof GROUPS) : null);
-  const own = $derived(trial.chosen === OWN);
+  const own = $derived(trial.chosen === OWN && group !== null);
   /** The strategy as it is changed here. None is the built-in rule. */
-  const rules = $derived<T.Rules | null>(trial.edited[trial.chosen] ?? desk.strategy(trial.chosen));
-  const edited = $derived(trial.edited[trial.chosen] !== undefined);
+  const rules = $derived<T.Rules | null>(trial.edited[desk.tried] ?? desk.strategy(desk.tried));
+  const edited = $derived(trial.edited[desk.tried] !== undefined);
+  const within = $derived(withinTheDay(rules) && minutesOf(trial.timeframe) > 30);
+  /** Choices that don't go together. They stay as they were made: the user says which one changes. */
+  const clash = $derived.by((): { why: string; use?: T.Timeframe } | null => {
+    if (group === "*rotation") {
+      if (own) return { why: "The rotation’s funds follow no strategy of their own. Choose one above." };
+      if (trial.timeframe !== "1day") return { why: "The rotation’s funds only have daily candles.", use: "1day" };
+      return refused ? { why: `${refused}. The rotation’s funds only have daily ones, so choose another strategy.` } : null;
+    }
+    return refused ? { why: `${refused}.`, use: "15min" } : null;
+  });
   const text = $derived(rules?.code ?? shown);
   const instrument = $derived(desk.settings?.instruments.find((i) => i.symbol === trial.symbol));
   const costs = $derived(group === "*rotation" ? { cost_bps: desk.settings!.rotation.cost_bps, financing_bps: 0 } : group ? null : (instrument ?? null));
@@ -84,11 +103,15 @@
 
   const test = () =>
     desk.attempt("Backtesting", async () => {
-      ran = "";
+      ran = refused = "";
+      if (clash) {
+        result = null;
+        return;
+      }
       const { symbol, timeframe, last } = trial;
       const name = `${group ? GROUPS[group] : symbol} ${timeframeName(timeframe)}`;
       const of = $state.snapshot(rules) as T.Rules | null;
-      const unchanged = $state.snapshot(desk.strategy(trial.chosen)) as T.Rules | null;
+      const unchanged = $state.snapshot(desk.strategy(desk.tried)) as T.Rules | null;
       const on = terms();
       const compare = edited || Object.keys(on).length > 0;
       const candles = last || null;
@@ -103,12 +126,19 @@
         ran = `Not tested: fault${fault.line ? ` on line ${fault.line}` : ""} of the code`;
         return;
       }
-      const key = JSON.stringify([symbol, timeframe, last, trial.chosen, desk.settings]);
-      const [now, usual] = await Promise.all([run(of, on), compare && key !== beforeOf ? run(unchanged, {}).catch(() => null) : null]);
+      const key = JSON.stringify([symbol, timeframe, last, desk.tried, desk.settings]);
+      const answer = Promise.all([run(of, on), compare && key !== beforeOf ? run(unchanged, {}).catch(() => null) : null]);
+      const [now, usual] = await answer.catch((e): [null, null] => {
+        // The screen says so where the figures would be, with what to do about it.
+        if (!within) throw e;
+        if (!again) refused = String(e).replace(/^./, (first) => first.toUpperCase());
+        return [null, null];
+      });
       // Something else was chosen in the meantime, so this answers nothing any more.
       if (again) return;
       result = now;
       stale = false;
+      if (!now) return;
       if (!compare || key !== beforeOf) {
         before = usual?.stats ? { rows: figures(usual.stats, "members" in usual ? usual : null), money: inMoney(usual) } : null;
         beforeOf = compare ? key : "";
@@ -143,9 +173,9 @@
   }
 
   function edit(next: T.Rules) {
-    const unchanged = desk.strategy(trial.chosen);
-    if (unchanged && JSON.stringify($state.snapshot(unchanged)) === JSON.stringify($state.snapshot(next))) delete trial.edited[trial.chosen];
-    else trial.edited[trial.chosen] = next;
+    const unchanged = desk.strategy(desk.tried);
+    if (unchanged && JSON.stringify($state.snapshot(unchanged)) === JSON.stringify($state.snapshot(next))) delete trial.edited[desk.tried];
+    else trial.edited[desk.tried] = next;
     soon();
   }
 
@@ -153,34 +183,12 @@
     edit(inCode(rules ?? { name: desk.free("My trend rule"), session: "new_york" }, code));
   }
 
-  /** After another choice at the top, which has to reach the variables first. */
+  /** After another choice at the top, which has to reach the variables first. It changes no other choice. */
   async function choose() {
     await tick();
     result = shown = null;
     fault = null;
     await run();
-  }
-
-  async function another() {
-    await tick();
-    // One that trades within the day can't be judged on longer candles.
-    if (group !== "*rotation" && withinTheDay(rules) && minutesOf(trial.timeframe) > 30) trial.timeframe = "15min";
-    await choose();
-  }
-
-  async function elsewhere() {
-    await tick();
-    // They belong to the instrument that was tested before.
-    delete trial.terms.cost_bps;
-    delete trial.terms.financing_bps;
-    if (group === "*rotation") {
-      // Its funds only have daily candles, and follow nothing of their own.
-      trial.timeframe = "1day";
-      if (own) trial.chosen = "";
-    } else {
-      trial.chosen = group ? OWN : desk.followed(trial.symbol);
-    }
-    await another();
   }
 
   /** Has signals go by the costs that were tried. Those of a whole watchlist differ, so they are only for a test. */
@@ -211,21 +219,25 @@
   onDestroy(() => clearTimeout(wait));
 </script>
 
+{#snippet use(timeframe: T.Timeframe)}
+  <button onclick={() => { trial.timeframe = timeframe; void choose(); }}>Use {timeframeName(timeframe)}</button>
+{/snippet}
+
 <div class="screen">
   <div class="controls">
     <label class="cap">Instrument
-      <select bind:value={trial.symbol} onchange={elsewhere}>
+      <select bind:value={trial.symbol} onchange={choose}>
         {#each desk.rows as row (row.symbol)}<option>{row.symbol}</option>{/each}
         <optgroup label="In one account">{#each Object.entries(GROUPS) as [value, name] (value)}<option {value}>{name}</option>{/each}</optgroup>
       </select>
     </label>
     <label class="cap">Strategy
-      <select class="strategy" bind:value={trial.chosen} onchange={another}>
-        <StrategyOptions {desk} own={group === "*watchlist"} />
+      <select class="strategy" bind:value={trial.chosen} onchange={choose}>
+        <StrategyOptions {desk} own={group ? "What each one follows" : `What it follows: ${desk.followed(trial.symbol) || "Built-in trend rule"}`} />
       </select>
     </label>
     <label class="cap">Timeframe
-      <select bind:value={trial.timeframe} disabled={group === "*rotation"} onchange={choose}>
+      <select bind:value={trial.timeframe} onchange={choose}>
         {#each timeframes as t (t)}<option value={t}>{timeframeName(t)}</option>{/each}
       </select>
     </label>
@@ -260,6 +272,11 @@
           </div>
           <Equity curve={result.curve} balance={pounds ? result.balance : null} />
         </div>
+      {:else if clash}
+        <p class="none" role="status">
+          <strong>Not tested.</strong> {clash.why}
+          {#if clash.use}{@render use(clash.use)}{/if}
+        </p>
       {:else if result}
         <p class="none" role="status">
           <strong>No account figures.</strong>
@@ -281,7 +298,7 @@
               {:else}Tested as you type. Nothing is saved until you press Save.{/if}
             </p>
             {#if text !== null}
-              {#await editor() then { default: CodeEditor }}{#key trial.chosen}<CodeEditor label="Code" code={text} {fault} onchange={typed} />{/key}{/await}
+              {#await editor() then { default: CodeEditor }}{#key desk.tried}<CodeEditor label="Code" code={text} {fault} onchange={typed} />{/key}{/await}
             {/if}
           {/if}
         </section>
@@ -328,8 +345,16 @@
             </div>
           {/each}
         </div>
+        <div class="ph"><h2>Against buy and hold</h2></div>
+        <table aria-label="Against buy and hold">
+          <thead><tr><th></th><th>Strategy</th><th>Hold</th></tr></thead>
+          <tbody>
+            {#each against(stats) as [name, mine, held] (name)}<tr><td class="muted">{name}</td><td class="num">{mine}</td><td class="num">{held}</td></tr>{/each}
+          </tbody>
+        </table>
+        <p class="muted verdict">Buy and hold puts all of the account in{together ? ", in equal parts" : ""}, and pays no costs. Sharpe is the return for the ups and downs it took: higher is better.</p>
         <p class="muted verdict">
-          Of the whole account, costs included, without Claude or news blackouts. Every position is sized by what the account is worth by then, so gains compound. What you pay in on the way isn’t counted as a gain here, and waits in cash for the next position. Exchange rates are left out. Buy and hold puts all of the account in{together ? ", in equal parts" : ""}, so compare the drawdown too.
+          Of the whole account, costs included, without Claude or news blackouts. Every position is sized by what the account is worth by then, so gains compound. What you pay in on the way isn’t counted as a gain here, and waits in cash for the next position. Exchange rates are left out.
           {#if result && stats.worst_loss_pct > result.sizing.risk_pct}The worst loss went past the risk of {result.sizing.risk_pct}%, by costs or a price beyond the stop.{/if}
           {#if stats.trades < 30}{stats.trades} trades is a small sample.{/if}
         </p>

@@ -158,7 +158,6 @@ it("saves a strategy that is open on the Strategies screen there too", async () 
 it("has the numbers of conditions as inputs, and saves a ready-made strategy as the user's own", async () => {
   const { api, backtest } = await open();
   await choose("Strategy", ORB);
-  await screen.findByText(/AAPL 15m/);
   await type("Stop loss %", "1.5");
   await waitFor(() => expect(backtest.mock.calls.some(([, , , rules]) => rules?.stop_pct === 1.5)).toBe(true));
   await click("Save strategy");
@@ -184,19 +183,72 @@ it("tests code as it is typed, unless it has a fault", async () => {
 it("tries costs on the whole watchlist without saving them", async () => {
   const { api } = await open();
   const together = vi.spyOn(api, "backtestTogether");
+  await choose("Strategy", "*");
   await choose("Instrument", "*watchlist");
   await screen.findByText(/Whole watchlist/);
   // Each instrument has its own.
-  expect(field("Each order, bps").value).toBe("");
+  expect(field("Each order, bps")).toMatchObject({ value: "", placeholder: "own" });
   expect(screen.getByText(/Each instrument follows its own\./)).toBeTruthy();
   await type("Each order, bps", "4");
   await waitFor(() => expect(together).toHaveBeenCalledWith({ watchlist: "1day" }, null, "followed", { cost_bps: 4 }));
   expect(screen.getByRole("button", { name: "Put back costs" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Save costs" })).toBeNull();
-  // They are gone with the instrument they were tried on.
-  await choose("Instrument", "AAPL");
-  await screen.findByText(/AAPL 1D/);
-  expect(screen.queryByRole("button", { name: "Put back costs" })).toBeNull();
+  await click("Put back costs");
+  await waitFor(() => expect(field("Each order, bps").value).toBe(""));
+});
+
+it("changes nothing but what is changed", async () => {
+  const { api, backtest } = await open(dips);
+  await api.saveSettings({ ...(await api.settings()), instruments: (await api.settings()).instruments.map((i) => ({ ...i, strategy: i.symbol === "EUR/USD" ? "Dips" : null })) });
+  const top = () => ["Instrument", "Strategy", "Timeframe", "Period"].map((name) => screen.getByRole<HTMLSelectElement>("combobox", { name }).value);
+  const inputs = () => screen.getAllByRole<HTMLInputElement>("spinbutton").map((i) => i.value);
+  await type("Each order, bps", "4");
+  await choose("Strategy", ORB);
+  await choose("Period", "750");
+  expect(top()).toEqual(["AAPL", ORB, "1day", "750"]);
+  const before = inputs();
+  for (const [name, value, at] of [["Instrument", "EUR/USD", 0], ["Instrument", "*watchlist", 0], ["Instrument", "*rotation", 0], ["Timeframe", "15min", 2], ["Instrument", "AAPL", 0], ["Timeframe", "4h", 2], ["Period", "0", 3]] as const) {
+    const expected = top().with(at, value);
+    await choose(name, value);
+    await waitFor(() => expect(screen.queryByText("Backtesting")).toBeNull());
+    await new Promise((done) => setTimeout(done, 20));
+    expect([name, value, top()]).toEqual([name, value, expected]);
+    expect(inputs()).toEqual(before);
+  }
+  expect(backtest).toHaveBeenCalledWith("AAPL", "4h", null, expect.objectContaining({ name: ORB }), { cost_bps: 4 });
+});
+
+it("says what doesn't go together, and lets the user choose", async () => {
+  const { api } = await open();
+  const { backtest } = api;
+  api.backtest = async (...of) => (of[1] === "1day" ? Promise.reject("this strategy follows the trading day, so it needs shorter candles: use 15m or less") : backtest(...of));
+  await choose("Strategy", ORB);
+  expect((await screen.findByText("Not tested.")).parentElement!.textContent).toContain("This strategy follows the trading day");
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Timeframe" }).value).toBe("1day");
+  expect(screen.queryByRole("alert")).toBeNull();
+  await click("Use 15m");
+  await screen.findByText(/AAPL 15m · 110 bars/);
+  expect(screen.queryByText("Not tested.")).toBeNull();
+});
+
+it("shows an instrument's own costs in grey, to start from", async () => {
+  const { asked } = await open();
+  const cost = field("Each order, bps");
+  expect([cost.value, cost.placeholder]).toEqual(["", "10"]);
+  await fireEvent.focus(cost);
+  expect(cost.value).toBe("10");
+  await fireEvent.blur(cost);
+  await waitFor(() => expect(cost.value).toBe(""));
+  await choose("Instrument", "EUR/USD");
+  await asked(2);
+  expect(cost.placeholder).toBe("1.5");
+});
+
+it("compares the risk with buying and holding", async () => {
+  await open();
+  const table = screen.getByRole("table", { name: "Against buy and hold" }).textContent;
+  expect(table).toMatch(/Max drawdown\s*1\.9%\s*8\.4%/);
+  expect(table).toMatch(/Sharpe\s*0\.90\s*0\.80/);
 });
 
 it("drops an answer that something newer has overtaken", async () => {

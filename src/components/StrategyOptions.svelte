@@ -1,11 +1,11 @@
 <script lang="ts">
   import type { Desk } from "../lib/desk.svelte";
 
-  // `own` offers that each instrument keeps its own strategy.
-  let { desk, own = false }: { desk: Desk; own?: boolean } = $props();
+  // `own` is what to call each instrument's own strategy, where that can be chosen.
+  let { desk, own }: { desk: Desk; own?: string } = $props();
 </script>
 
-{#if own}<option value="*">What each one follows</option>{/if}
+{#if own}<option value="*">{own}</option>{/if}
 <option value="">Built-in trend rule</option>
 {#if desk.settings?.strategies.length}
   <optgroup label="Your strategies">
