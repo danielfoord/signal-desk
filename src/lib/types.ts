@@ -280,6 +280,17 @@ export interface Backtest {
   held_back: HeldBack[];
   /** How many of those signals got the default stop, because the strategy gave none. */
   default_stops: number;
+  reached: Reached;
+}
+
+/** How far all positions together went towards their limits. A limit that is never reached does nothing. */
+export interface Reached {
+  /** The most that they were worth, in percent of the account. Nothing is borrowed up to 100. */
+  account_pct: number;
+  /** The most that they would have lost at their stops. */
+  risk_pct: number;
+  /** The most leverage that a broker may give on any instrument here. */
+  lent: number;
 }
 
 /** The user's three limits, and the account with its leverage. */

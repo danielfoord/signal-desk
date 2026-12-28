@@ -124,6 +124,19 @@ pub struct Report {
     pub held_back: Vec<HeldBack>,
     /// How many of those signals got the default stop, because the strategy gave none.
     pub default_stops: usize,
+    pub reached: Reached,
+}
+
+/// How far all positions together went towards their limits. A limit that is never reached does nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+pub struct Reached {
+    /// The most that the open positions and one that was to open were worth, in percent of the account. Nothing is borrowed up
+    /// to 100.
+    pub account_pct: f64,
+    /// The most that they would have lost at their stops.
+    pub risk_pct: f64,
+    /// The most leverage that a broker may give on any instrument here.
+    pub lent: f64,
 }
 
 /// The signals whose positions were held back by the same limits, also where that left nothing.
@@ -368,6 +381,7 @@ pub(crate) struct Outcome {
     pub(crate) most_leverage: f64,
     pub(crate) held_back: BTreeMap<Vec<Limit>, Vec<f64>>,
     pub(crate) default_stops: usize,
+    pub(crate) reached: Reached,
 }
 
 fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds: &Funds) -> Outcome {
@@ -384,6 +398,7 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
     let month = |time: &NaiveDateTime| (time.year(), time.month());
     let mut current = times.first().map(month);
     let mut outcome = Outcome::default();
+    outcome.reached.lent = runners.iter().map(|r| r.instrument.most_leverage()).fold(0.0, f64::max);
 
     for now in times {
         let mut before = equity;
@@ -410,6 +425,7 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
         }
         let worth = settled + gains(runners);
         let mut room = room(runners, worth, sizing);
+        let mut open_pct = open_pct(runners, worth);
         for r in runners.iter_mut() {
             let Some(bar) = r.opening(now) else { continue };
             let (target, size) = r.wanted[r.at - 1];
@@ -420,6 +436,8 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
             if let Some(size) = size {
                 outcome.held_back.entry(sizing.held_by(size, room.at(leverage))).or_default().push(sizing.asks(size));
                 outcome.default_stops += usize::from(r.by_default.get(r.at - 1) == Some(&true));
+                outcome.reached.account_pct = outcome.reached.account_pct.max(open_pct + size.position_pct);
+                outcome.reached.risk_pct = outcome.reached.risk_pct.max(sizing.total_pct - room.risk_pct + size.risk_pct);
             }
             let size = size.map(|s| s.within(room.at(leverage)));
             if size.is_some_and(|s| s.position_pct == 0.0) {
@@ -428,6 +446,7 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
             }
             if let Some(size) = size {
                 room.take(size, leverage);
+                open_pct += size.position_pct;
             }
             r.position = Some(Position {
                 side: target,
@@ -546,6 +565,12 @@ fn room(runners: &[Runner], worth: f64, sizing: &Sizing) -> Room {
     room
 }
 
+/// What the open positions are worth, in percent of the account.
+fn open_pct(runners: &[Runner], worth: f64) -> f64 {
+    let open: f64 = runners.iter().filter_map(|r| Some(r.position.as_ref()?.worth(r.price))).sum();
+    if worth > 0.0 { open / worth * 100.0 } else { 0.0 }
+}
+
 impl Outcome {
     /// `per_year` turns the number of steps into how many of them make a year.
     pub(crate) fn report(self, per_year: impl Fn(f64) -> f64) -> Report {
@@ -562,6 +587,7 @@ impl Outcome {
             held,
             held_back,
             default_stops,
+            reached,
             most_leverage,
             ..
         } = self;
@@ -608,7 +634,7 @@ impl Outcome {
             largest_position_pct: trades.iter().filter_map(|t| t.size).fold(0.0, |most, s| most.max(s.position_pct)),
             most_leverage,
         };
-        Report { stats: Some(stats), without_stop, trades, curve, balance, held_back, default_stops }
+        Report { stats: Some(stats), without_stop, trades, curve, balance, held_back, default_stops, reached }
     }
 }
 
@@ -993,6 +1019,30 @@ mod tests {
         assert_eq!(six.trades.len(), 5);
         assert_eq!(held(&six).iter().map(|(_, n)| n).sum::<usize>(), 6);
         assert!(held(&six).contains(&(vec![Total, Account], 1)), "{:?}", six.held_back);
+    }
+
+    #[test]
+    fn leverage_does_nothing_until_the_positions_reach_the_whole_account_and_the_report_says_how_far_they_came() {
+        let tested = |leverage, risk_pct, most_pct, names: &[&'static str]| {
+            let all: Vec<_> = names.iter().map(|name| (*name, &[99.0, 99.0, 101.0, 202.0][..], 5.0)).collect();
+            share_within(&Sizing { leverage, risk_pct, most_pct, total_pct: 100.0, ..Sizing::default() }, &all, None).report
+        };
+        let made = |r: &Report| r.stats.as_ref().unwrap().total_return_pct;
+        for (names, each) in [(&["A"][..], 5.0), (&["A", "B", "C", "D"][..], 5.0)] {
+            let (once, often) = (tested(1.0, 1.0, each, names), tested(30.0, 1.0, each, names));
+            let reached = once.reached;
+            assert!(close(reached.account_pct, each * names.len() as f64), "{reached:?}");
+            assert!(
+                close(reached.risk_pct, 0.25 * names.len() as f64) && close(reached.lent, instrument(0.0, 0.0).most_leverage()),
+                "{reached:?}"
+            );
+            assert_eq!((made(&once), often.reached), (made(&often), reached));
+            // Sizes that are larger by what is missing fill the account. Beyond that leverage counts.
+            let more = 100.0 / reached.account_pct * 1.5;
+            let filled = |leverage| tested(leverage, 0.25 * more, each * more, names);
+            assert!(close(filled(2.0).reached.account_pct, 150.0), "{:?}", filled(2.0).reached);
+            assert!(made(&filled(2.0)) > made(&filled(1.0)) * 1.2);
+        }
     }
 
     #[test]
