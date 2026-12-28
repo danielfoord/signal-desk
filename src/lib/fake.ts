@@ -60,7 +60,7 @@ export function fakeApi(now = Date.now()): Api {
     sample_data: true,
     news_guard: { enabled: true, minutes_before: 30, minutes_after: 30, impacts: ["high", "medium"] },
     news_in_review: true,
-    sizing: { risk_pct: 1, most_pct: 20, total_pct: 5, stop_pct: 5 },
+    sizing: { risk_pct: 1, most_pct: 20, total_pct: 5, stop_pct: 5, leverage: 1 },
     funds: { start: 3000, monthly: 300 },
     rotation: { on: false, hold: 3, cost_bps: 10, symbols: ["SPY", "QQQ", "IWM", "EFA", "EEM", "TLT", "GLD", "DBC", "VNQ"] },
     strategies: [],
@@ -112,6 +112,7 @@ export function fakeApi(now = Date.now()): Api {
     time_in_market_pct: 58,
     worst_loss_pct: 1.2,
     largest_position_pct: 12.5,
+    most_leverage: 0.4,
   };
   // More risk makes more of everything, so that a change shows.
   const tested = (symbols: string[], { sizing = structuredClone(settings.sizing), funds = settings.funds }: T.Terms) => {
@@ -128,7 +129,7 @@ export function fakeApi(now = Date.now()): Api {
       });
     });
     // Its stop is 8% away. Nearly the same size holds a position back too, as in the program.
-    const stops: [T.Limit, number][] = [["risk", sizing.risk_pct / 0.08], ["most", sizing.most_pct]];
+    const stops: [T.Limit, number][] = [["risk", sizing.risk_pct / 0.08], ["most", sizing.most_pct], ["account", 100 * sizing.leverage]];
     const least = Math.min(...stops.map(([, pct]) => pct));
     const by = stops.filter(([, pct]) => pct <= least * 1.1).map(([limit]) => limit);
     return {
@@ -136,7 +137,7 @@ export function fakeApi(now = Date.now()): Api {
       default_stops: 0,
       goes_short: true,
       sizing,
-      stats: { ...stats, total_return_pct: 1.6 * sizing.risk_pct, max_drawdown_pct: 1.9 * sizing.risk_pct },
+      stats: { ...stats, total_return_pct: 1.6 * sizing.risk_pct, max_drawdown_pct: 1.9 * sizing.risk_pct, most_leverage: sizing.leverage > 1 ? 0.8 * sizing.leverage : 0.4 },
       without_stop: 0,
       trades: symbols.map((symbol) => ({
         symbol,
@@ -152,6 +153,8 @@ export function fakeApi(now = Date.now()): Api {
         stake: funds.start / 8,
         gain: (funds.start / 8) * 0.032,
         open: false,
+        // Five times the account is too much for it.
+        by_broker: sizing.leverage >= 5,
       })),
       curve,
       balance,

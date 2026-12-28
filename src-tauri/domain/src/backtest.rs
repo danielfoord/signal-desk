@@ -71,6 +71,8 @@ pub struct Trade {
     pub gain: Option<f64>,
     /// Still open: valued at the last close.
     pub open: bool,
+    /// Closed by the broker, because too little of the account was left for what was borrowed.
+    pub by_broker: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -104,6 +106,8 @@ pub struct Stats {
     /// Of the account, by one trade.
     pub worst_loss_pct: f64,
     pub largest_position_pct: f64,
+    /// The most that all positions together were worth at a close, as times the account.
+    pub most_leverage: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
@@ -254,6 +258,14 @@ impl<'a> Runner<'a> {
         before.zip(decided).filter(opens).count()
     }
 
+    /// The price this far from the open of the candle that opens now to its worst one for the position. Without a candle, the last
+    /// price.
+    fn on_the_way(&self, now: NaiveDateTime, part: f64) -> f64 {
+        let Some((bar, p)) = self.opening(now).zip(self.position.as_ref()) else { return self.price };
+        let worst = if p.side == Stance::Short { bar.high } else { bar.low };
+        bar.open + part * (worst - bar.open)
+    }
+
     /// The candle that opens now, if it has one.
     fn opening(&self, now: NaiveDateTime) -> Option<&'a Candle> {
         self.candles.get(self.at).filter(|c| c.time == now)
@@ -276,6 +288,7 @@ impl<'a> Runner<'a> {
             stake: p.size.map(|_| p.stake()),
             gain: p.size.map(|_| p.stake() * p.gain(price)),
             open,
+            by_broker: false,
         };
         Some((trade, p.stake() * p.gain(price)))
     }
@@ -352,6 +365,7 @@ pub(crate) struct Outcome {
     /// Steps with a position open.
     pub(crate) held: usize,
     pub(crate) in_use_pct: f64,
+    pub(crate) most_leverage: f64,
     pub(crate) held_back: BTreeMap<Vec<Limit>, Vec<f64>>,
     pub(crate) default_stops: usize,
 }
@@ -387,6 +401,7 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
                 outcome.trades.push(trade);
             }
         }
+        settled = never_in_debt(runners, settled, sizing);
         if current.replace(month(&now)) != Some(month(&now)) {
             settled += funds.monthly;
             before += funds.monthly;
@@ -401,17 +416,18 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
             if std::mem::replace(&mut r.said, target) == target || target == Stance::Flat {
                 continue;
             }
+            let leverage = sizing.leverage_of(r.instrument);
             if let Some(size) = size {
-                outcome.held_back.entry(sizing.held_by(size, room)).or_default().push(sizing.asks(size));
+                outcome.held_back.entry(sizing.held_by(size, room.at(leverage))).or_default().push(sizing.asks(size));
                 outcome.default_stops += usize::from(r.by_default.get(r.at - 1) == Some(&true));
             }
-            let size = size.map(|s| s.within(room));
+            let size = size.map(|s| s.within(room.at(leverage)));
             if size.is_some_and(|s| s.position_pct == 0.0) {
                 r.no_room += 1;
                 continue;
             }
             if let Some(size) = size {
-                room.take(size);
+                room.take(size, leverage);
             }
             r.position = Some(Position {
                 side: target,
@@ -422,6 +438,19 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
                 size,
                 paid: r.instrument.costs.cost_bps / 10_000.0,
             });
+        }
+        if let Some(part) = closed_out_at(runners, now, settled, sizing) {
+            for r in runners.iter_mut() {
+                let price = r.on_the_way(now, part);
+                if let Some(p) = &mut r.position {
+                    p.paid += r.instrument.costs.cost_bps / 10_000.0 * price / p.entry_price;
+                }
+                if let Some((trade, gain)) = r.close(now, price, false) {
+                    settled += gain;
+                    outcome.trades.push(Trade { by_broker: true, ..trade });
+                }
+            }
+            settled = never_in_debt(runners, settled, sizing);
         }
         for r in runners.iter_mut() {
             let Some(bar) = r.opening(now) else { continue };
@@ -434,7 +463,10 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
         }
         equity = (settled + gains(runners)).max(0.0);
         outcome.held += usize::from(runners.iter().any(|r| r.position.is_some()));
-        outcome.in_use_pct += 100.0 - self::room(runners, equity, sizing).position_pct;
+        let worth: f64 = runners.iter().filter_map(|r| Some(r.position.as_ref()?.worth(r.price))).sum();
+        let used = if equity > 0.0 { worth / equity } else { 0.0 };
+        outcome.in_use_pct += used * 100.0;
+        outcome.most_leverage = outcome.most_leverage.max(used);
         let step = if before > 0.0 { equity / before } else { 1.0 };
         outcome.returns.push(step - 1.0);
         growth *= step;
@@ -470,6 +502,36 @@ fn gains(runners: &[Runner]) -> f64 {
     runners.iter().filter_map(|r| r.position.as_ref().map(|p| p.stake() * p.gain(r.price))).sum()
 }
 
+/// A broker closes the positions once the account is down to this part of the margin they need.
+const CLOSE_OUT: f64 = 0.5;
+
+/// How far into the candles that open now the broker closes every position: 0 is at their open, 1 at their worst price. None if
+/// it doesn't. All of them are taken to reach their worst price together, which is the careful way to see it. The margin is what
+/// the broker asks for, whatever the user's own leverage is. Without leverage there is no broker to do so.
+fn closed_out_at(runners: &[Runner], now: NaiveDateTime, settled: f64, sizing: &Sizing) -> Option<f64> {
+    if sizing.leverage <= 1.0 {
+        return None;
+    }
+    let spare = |part: f64| {
+        let of_one = |r: &Runner| {
+            let (p, price) = (r.position.as_ref()?, r.on_the_way(now, part));
+            Some(p.stake() * p.gain(price) - CLOSE_OUT * p.worth(price) / r.instrument.most_leverage())
+        };
+        settled + runners.iter().filter_map(of_one).sum::<f64>()
+    };
+    if runners.iter().all(|r| r.position.is_none()) {
+        return None;
+    }
+    let (first, last) = (spare(0.0), spare(1.0));
+    // In between it changes evenly, as every price does.
+    if first <= 0.0 { Some(0.0) } else { (last <= 0.0).then_some(first / (first - last)) }
+}
+
+/// With leverage a price that jumps can take more than there is. A broker in the UK may not ask a private customer for the rest.
+fn never_in_debt(runners: &[Runner], settled: f64, sizing: &Sizing) -> f64 {
+    if sizing.leverage > 1.0 && runners.iter().all(|r| r.position.is_none()) { settled.max(0.0) } else { settled }
+}
+
 /// What the open positions leave: of the risk they opened with, and of the account as it is now.
 fn room(runners: &[Runner], worth: f64, sizing: &Sizing) -> Room {
     let mut room = sizing.room();
@@ -478,7 +540,7 @@ fn room(runners: &[Runner], worth: f64, sizing: &Sizing) -> Room {
     }
     for r in runners {
         if let Some((p, size)) = r.position.as_ref().and_then(|p| p.size.map(|s| (p, s))) {
-            room.take(Size { position_pct: p.worth(r.price) / worth * 100.0, ..size });
+            room.take(Size { position_pct: p.worth(r.price) / worth * 100.0, ..size }, sizing.leverage_of(r.instrument));
         }
     }
     room
@@ -500,6 +562,7 @@ impl Outcome {
             held,
             held_back,
             default_stops,
+            most_leverage,
             ..
         } = self;
         if returns.is_empty() {
@@ -543,6 +606,7 @@ impl Outcome {
             time_in_market_pct: held as f64 / n * 100.0,
             worst_loss_pct: done.iter().fold(0.0, |worst, pct| worst.max(-pct)),
             largest_position_pct: trades.iter().filter_map(|t| t.size).fold(0.0, |most, s| most.max(s.position_pct)),
+            most_leverage,
         };
         Report { stats: Some(stats), without_stop, trades, curve, balance, held_back, default_stops }
     }
@@ -737,6 +801,54 @@ mod tests {
         assert!(stats.sortino < 0.0);
     }
 
+    /// A share that opens at 100 and has these candles after that, with this much of the account in it.
+    fn with_leverage(leverage: f64, pct: f64, side: Stance, bars: &[(f64, f64, f64, f64)]) -> Report {
+        let first = Candle::new(day(0), 100.0, 100.0, 100.0, 100.0).unwrap();
+        let rest = bars.iter().enumerate().map(|(i, &(o, h, l, c))| Candle::new(day(i as i64 + 1), o, h, l, c).unwrap());
+        let candles: Vec<Candle> = std::iter::once(first).chain(rest).collect();
+        let share = Instrument { class: AssetClass::Stock, ..instrument(0.0, 0.0) };
+        let mut runner = [Runner::new(&share, &candles, with(pct, &vec![side; candles.len()]), 1)];
+        let sizing = Sizing { leverage, most_pct: 3000.0, total_pct: 100.0, ..Sizing::default() };
+        super::simulate(&mut runner, Timeframe::D1, &sizing, &Funds { start: 1_000.0, monthly: 0.0 }).report(|_| 252.0)
+    }
+
+    #[test]
+    fn leverage_multiplies_what_a_trade_does_to_the_account() {
+        let up = [(100.0, 104.0, 100.0, 104.0)];
+        let made = |leverage| with_leverage(leverage, 3000.0, Stance::Long, &up).stats.unwrap();
+        assert!(close(made(1.0).total_return_pct, 4.0) && close(made(3.0).total_return_pct, 12.0));
+        // Shares have 5 to 1 at most, whatever is asked.
+        assert!(close(made(30.0).total_return_pct, 20.0) && close(made(30.0).largest_position_pct, 500.0));
+        assert!(close(made(3.0).most_leverage, 312.0 / 112.0));
+    }
+
+    #[test]
+    fn the_broker_closes_what_the_account_can_no_longer_carry() {
+        // 5,000 on 1,000: at a price of x they need x * 50 * 20%, and half of that is the end. 1,000 - 50 (100 - x) = 5 x.
+        let falls = [(100.0, 100.0, 80.0, 99.0), (99.0, 120.0, 99.0, 120.0)];
+        let r = with_leverage(5.0, 500.0, Stance::Long, &falls);
+        let at = 4_000.0 / 45.0;
+        assert_eq!(r.trades.len(), 1);
+        assert!(r.trades[0].by_broker && !r.trades[0].open && close(r.trades[0].exit_price, at), "{r:?}");
+        // The price came back, but the position was gone.
+        assert!((r.balance[1].value - (1_000.0 - 50.0 * (100.0 - at))).abs() < 1e-9);
+        // Less of it is left alone, and so is an account that borrows nothing.
+        for (leverage, pct) in [(5.0, 200.0), (1.0, 100.0)] {
+            assert!(!with_leverage(leverage, pct, Stance::Long, &falls).trades[0].by_broker);
+        }
+        let short = with_leverage(5.0, 500.0, Stance::Short, &[(100.0, 120.0, 100.0, 101.0)]);
+        assert!(short.trades[0].by_broker && short.trades[0].exit_price > 105.0 && short.trades[0].exit_price < 115.0, "{short:?}");
+    }
+
+    #[test]
+    fn a_jump_takes_all_of_the_account_and_no_more() {
+        let r =
+            with_leverage(5.0, 500.0, Stance::Long, &[(100.0, 100.0, 100.0, 100.0), (70.0, 72.0, 70.0, 72.0), (72.0, 90.0, 72.0, 90.0)]);
+        assert!(r.trades[0].by_broker && close(r.trades[0].exit_price, 70.0));
+        assert_eq!(r.balance.iter().map(|b| b.value).collect::<Vec<_>>(), [1_000.0, 0.0, 0.0]);
+        assert!(close(r.stats.unwrap().max_drawdown_pct, 100.0));
+    }
+
     #[test]
     fn a_stock_goes_short_once_the_user_allows_it() {
         let falling = bars(&(0..60).map(|i| (200.0 - f64::from(i), 200.0 - f64::from(i))).collect::<Vec<_>>());
@@ -758,7 +870,7 @@ mod tests {
         );
     }
 
-    const NO_DEFAULT: Sizing = Sizing { risk_pct: 1.0, most_pct: 20.0, total_pct: 5.0, stop_pct: 0.0 };
+    const NO_DEFAULT: Sizing = Sizing { risk_pct: 1.0, most_pct: 20.0, total_pct: 5.0, stop_pct: 0.0, leverage: 1.0 };
 
     /// Long from a close above 100 to one below it, with a stop so many percent away.
     fn above_100(stop_pct: f64) -> crate::rules::Rules {

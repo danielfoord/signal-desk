@@ -96,6 +96,19 @@ impl Instrument {
     pub fn can_short(&self) -> bool {
         self.short.unwrap_or_else(|| self.class.shorts_by_default())
     }
+
+    /// How many times the money put in a position may be worth, by what UK brokers may lend private customers (the FCA's
+    /// COBS 22.5): 30 for pairs of the major currencies, 20 for other pairs and gold, 10 for other commodities, 5 for shares.
+    pub fn most_leverage(&self) -> f64 {
+        const MAJOR: [&str; 6] = ["USD", "EUR", "JPY", "GBP", "CAD", "CHF"];
+        let symbol = self.symbol.as_str();
+        match self.class {
+            AssetClass::Stock => 5.0,
+            AssetClass::Forex if symbol.split('/').all(|currency| MAJOR.contains(&currency)) => 30.0,
+            AssetClass::Commodity if !symbol.starts_with("XAU") => 10.0,
+            AssetClass::Forex | AssetClass::Commodity => 20.0,
+        }
+    }
 }
 
 /// The length of a candle.

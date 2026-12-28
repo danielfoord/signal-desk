@@ -1,6 +1,6 @@
 //! How big a position may be: so that a trade which goes wrong costs a small, known part of the account.
 
-use crate::{DomainError, strategy::Stance};
+use crate::{DomainError, market::Instrument, strategy::Stance};
 use serde::{Deserialize, Serialize};
 
 /// The user's limits, in percent of the account, and the default stop.
@@ -9,18 +9,20 @@ use serde::{Deserialize, Serialize};
 pub struct Sizing {
     /// What one trade may lose at its stop.
     pub risk_pct: f64,
-    /// The largest single position. Nothing is borrowed.
+    /// The largest single position.
     pub most_pct: f64,
     /// What all open positions together may lose at their stops.
     pub total_pct: f64,
     /// The stop of a position whose strategy gives it none: this far from the close that decides it, in percent of that price.
     /// 0 is no stop, and then such a position has no size.
     pub stop_pct: f64,
+    /// How many times the account all positions together may be worth. 1 borrows nothing.
+    pub leverage: f64,
 }
 
 impl Default for Sizing {
     fn default() -> Self {
-        Self { risk_pct: 1.0, most_pct: 20.0, total_pct: 5.0, stop_pct: 5.0 }
+        Self { risk_pct: 1.0, most_pct: 20.0, total_pct: 5.0, stop_pct: 5.0, leverage: 1.0 }
     }
 }
 
@@ -43,7 +45,7 @@ pub enum Limit {
     Most,
     /// The risk of all positions.
     Total,
-    /// The account itself: nothing is borrowed.
+    /// The account itself, as many times as its leverage allows.
     Account,
 }
 
@@ -74,8 +76,9 @@ impl Sizing {
         if !(0.01..=10.0).contains(&self.risk_pct) {
             return fail("the risk of a trade runs from 0.01% to 10% of the account");
         }
-        if !(0.1..=100.0).contains(&self.most_pct) {
-            return fail("the largest position runs from 0.1% to 100% of the account");
+        // More than the leverage allows is no fault: the account stops it.
+        if !(0.1..=100.0 * MOST_LEVERAGE).contains(&self.most_pct) {
+            return fail("the largest position runs from 0.1% to 3000% of the account");
         }
         if !(self.risk_pct..=100.0).contains(&self.total_pct) {
             return fail("the risk of all positions is at least that of one trade, and at most 100%");
@@ -83,10 +86,18 @@ impl Sizing {
         if !(0.0..=50.0).contains(&self.stop_pct) {
             return fail("the default stop runs from 0%, which is none, to 50%");
         }
+        if !(1.0..=MOST_LEVERAGE).contains(&self.leverage) {
+            return fail("leverage runs from 1, which borrows nothing, to 30 times the account");
+        }
         Ok(())
     }
 
-    /// With no position open. All of the account is there to use, and no more: nothing is borrowed.
+    /// The leverage of a position in this instrument: the user's, up to what a broker may lend on it.
+    pub fn leverage_of(&self, instrument: &Instrument) -> f64 {
+        self.leverage.min(instrument.most_leverage())
+    }
+
+    /// With no position open: all of the account is there to use.
     pub fn room(&self) -> Room {
         Room { risk_pct: self.total_pct, position_pct: 100.0 }
     }
@@ -103,7 +114,11 @@ impl Sizing {
     }
 }
 
-/// What the open positions leave for new ones, in percent of the account.
+/// The most that any instrument may have.
+pub const MOST_LEVERAGE: f64 = 30.0;
+
+/// What the open positions leave for new ones, in percent of the account's own money. A position with a leverage of 5 takes a
+/// fifth of what it is worth.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Room {
     pub risk_pct: f64,
@@ -111,9 +126,14 @@ pub struct Room {
 }
 
 impl Room {
-    pub fn take(&mut self, size: Size) {
+    pub fn take(&mut self, size: Size, leverage: f64) {
         self.risk_pct -= size.risk_pct;
-        self.position_pct -= size.position_pct;
+        self.position_pct -= size.position_pct / leverage;
+    }
+
+    /// The room for a position with this leverage, in what it may be worth.
+    pub fn at(self, leverage: f64) -> Self {
+        Self { position_pct: self.position_pct * leverage, ..self }
     }
 }
 
@@ -196,11 +216,46 @@ mod tests {
             .map(|_| {
                 // A tight stop: the risk of all eight is under the total.
                 let size = limits.size(Stance::Long, 100.0, Some(97.0)).unwrap().within(room);
-                room.take(size);
+                room.take(size, 1.0);
                 size.position_pct
             })
             .collect();
         assert_eq!(sizes, [20.0, 20.0, 20.0, 20.0, 20.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn leverage_makes_more_room_up_to_what_brokers_may_lend() {
+        use crate::market::{AssetClass, Costs, Symbol};
+        let of = |symbol: &str, class| Instrument {
+            symbol: Symbol::new(symbol).unwrap(),
+            class,
+            strategy: None,
+            short: None,
+            costs: Costs::default(),
+        };
+        let limits = Sizing { risk_pct: 1.0, most_pct: 3000.0, total_pct: 100.0, leverage: 30.0, ..Sizing::default() };
+        let given = [
+            ("AAPL", AssetClass::Stock, 5.0),
+            ("EUR/USD", AssetClass::Forex, 30.0),
+            ("ZAR/USD", AssetClass::Forex, 20.0),
+            ("XAU/USD", AssetClass::Commodity, 20.0),
+            ("WTI/USD", AssetClass::Commodity, 10.0),
+        ];
+        for (symbol, class, most) in given {
+            let instrument = of(symbol, class);
+            assert_eq!(limits.leverage_of(&instrument), most, "{symbol}");
+            assert_eq!(Sizing { leverage: 2.0, ..limits }.leverage_of(&instrument), 2.0);
+        }
+        // A stop 0.1% away asks for ten times the account. Without leverage it gets one, and shares get five.
+        let size = limits.size(Stance::Long, 100.0, Some(99.9)).unwrap();
+        let mut room = limits.room();
+        assert!(near(size.position_pct, 1000.0) && near(size.within(room.at(1.0)).position_pct, 100.0));
+        assert_eq!(limits.held_by(size, room.at(1.0)), [Limit::Account]);
+        assert!(near(size.within(room.at(5.0)).position_pct, 500.0));
+        assert_eq!(limits.held_by(size, room.at(30.0)), [Limit::Risk]);
+        // Ten times the account at 30 to 1 takes a third of it, and leaves shares two thirds of their five times.
+        room.take(size, 30.0);
+        assert!(near(size.within(room.at(5.0)).position_pct, 500.0 * 2.0 / 3.0));
     }
 
     #[test]
@@ -210,11 +265,14 @@ mod tests {
         for bad in [
             Sizing { risk_pct: 0.0, ..good },
             Sizing { risk_pct: 11.0, total_pct: 50.0, ..good },
-            Sizing { most_pct: 101.0, ..good },
+            Sizing { most_pct: 3001.0, ..good },
             Sizing { total_pct: 0.5, ..good },
             Sizing { risk_pct: f64::NAN, ..good },
             Sizing { stop_pct: 51.0, ..good },
             Sizing { stop_pct: -1.0, ..good },
+            Sizing { leverage: 0.5, ..good },
+            Sizing { leverage: 31.0, ..good },
+            Sizing { leverage: f64::NAN, ..good },
         ] {
             assert!(bad.validate().is_err(), "{bad:?}");
         }

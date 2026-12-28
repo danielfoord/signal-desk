@@ -19,7 +19,7 @@
   const requests = $derived(draft ? Math.ceil(1440 / minutesOf(draft.timeframe)) * draft.instruments.length : 0);
   const rules: [keyof T.Settings["strategy"], string][] = [["fast", "Fast average (bars)"], ["slow", "Slow average (bars)"], ["rsi_period", "RSI period (bars)"], ["rsi_max_long", "RSI ceiling for longs"], ["rsi_min_short", "RSI floor for shorts"]];
 
-  const limits: [keyof T.Sizing, string, number][] = [["risk_pct", "Risk per trade (%)", 0.01], ["most_pct", "Largest position (%)", 0.1], ["total_pct", "Risk of all positions (%)", 0.01], ["stop_pct", "Default stop (%)", 0]];
+  const limits: [keyof T.Sizing, string, number][] = [["risk_pct", "Risk per trade (%)", 0.01], ["most_pct", "Largest position (%)", 0.1], ["total_pct", "Risk of all positions (%)", 0.01], ["leverage", "Leverage (times the account)", 1], ["stop_pct", "Default stop (%)", 0]];
 
   onMount(() =>
     void desk.attempt("Loading", async () => {
@@ -140,9 +140,10 @@
         <div class="ph"><h2>Position size</h2></div>
         <div class="box">
           {#each limits as [key, name, least] (key)}
-            <label class="field"><span class="muted">{name}</span><input type="number" min={least} max={{ risk_pct: 10, most_pct: 100, total_pct: 100, stop_pct: 50 }[key]} step="any" required bind:value={draft.sizing[key]} /></label>
+            <label class="field"><span class="muted">{name}</span><input type="number" min={least} max={{ risk_pct: 10, most_pct: 3000, total_pct: 100, leverage: 30, stop_pct: 50 }[key]} step="any" required bind:value={draft.sizing[key]} /></label>
           {/each}
-          <p class="muted">In percent of your account, but for the default stop. Risk is what a position loses at its stop. All positions together never use more than your account. A price that jumps past the stop loses more.</p>
+          <p class="muted">In percent of your account, but for leverage and the default stop. Risk is what a position loses at its stop. A price that jumps past the stop loses more.</p>
+          <p class="muted">Leverage is how many times your account all positions together may be worth, in signals too. 1 borrows nothing. Losses grow with it, and a broker closes your positions once half of the margin is gone.</p>
           <p class="muted">The default stop is for positions whose strategy gives them none, in percent of the price. The app closes them at a close that far against them, in backtests and in signals. 0 is none.</p>
         </div>
       </section>

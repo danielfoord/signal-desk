@@ -53,10 +53,11 @@
     ["start", "Starting capital £", "In the account when the test starts", 100],
     ["monthly", "Added each month £", "Paid in at the first open of every month after the first", 50],
   ];
-  const LIMITS: [keyof T.Sizing, Exclude<T.Limit, "account">, string, string][] = [
-    ["risk_pct", "risk", "Risk per trade", "What a position loses at its stop, of the account"],
-    ["most_pct", "most", "Largest position", "Of the account"],
-    ["total_pct", "total", "Risk of all positions", "What all open positions together lose at their stops. They never use more than the account"],
+  const LIMITS: [keyof T.Sizing, T.Limit, string, string, number][] = [
+    ["risk_pct", "risk", "Risk per trade", "What a position loses at its stop, of the account", 0.25],
+    ["most_pct", "most", "Largest position", "What one position may be worth, of the account", 1],
+    ["total_pct", "total", "Risk of all positions", "What all open positions together lose at their stops", 1],
+    ["leverage", "account", "Leverage", "How many times the account all positions together may be worth. 1 borrows nothing", 1],
   ];
   const signals = $derived((held ?? []).reduce((sum, h) => sum + h.signals, 0));
 
@@ -77,13 +78,22 @@
     // What goes for most of the trades it holds back.
     const most = here.reduce((a, b) => (b.signals > a.signals ? b : a));
     if (most.by.length === 1) return most.signals === signals ? "Holds back every trade." : `Holds back ${most.signals} of ${signals} trades by itself.`;
-    if (most.by.includes("account")) return "The account is full by then: raising it changes nothing.";
+    if (limit !== "account" && most.by.includes("account")) return "The account is full by then: without more leverage, raising it changes nothing.";
     const others = LIMITS.filter(([, l]) => l !== limit && most.by.includes(l)).map(([, , name]) => name);
     return `Raise ${others.join(" and ")} too: ${others.length > 1 ? "they stop" : "it stops"} trades at the same size.`;
   }
+  /** About 6% a year for what is borrowed, over 252 trading days. */
+  const INTEREST = 2.4;
+  /** Instruments that borrow for nothing in this test, though something was borrowed. */
+  const free = $derived.by(() => {
+    if (!result?.stats || result.stats.most_leverage <= 1) return [];
+    if (trial.terms.financing_bps !== undefined || costs) return (trial.terms.financing_bps ?? costs!.financing_bps) > 0 ? [] : [instrument?.symbol ?? "every instrument"];
+    return settings.instruments.filter((i) => !i.financing_bps).map((i) => i.symbol);
+  });
+  const lost = $derived(result?.trades.filter((t) => t.by_broker).length ?? 0);
   const COSTS: ["cost_bps" | "financing_bps", string, string][] = [
     ["cost_bps", "Each order, bps", "Paid to open and again to close. 10 bps is 0.10%"],
-    ["financing_bps", "Overnight, bps a day", "For holding a position. 1.6 bps a day is about 6% a year"],
+    ["financing_bps", "Overnight, bps a day", "For holding a position. Counted per trading day, so 2.4 bps is about 6% a year"],
   ];
 
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -223,8 +233,8 @@
   </div>
   {@render head("Position size", "sizing", true)}
   <div class="box">
-    {#each LIMITS as [key, limit, name, hint] (key)}
-      {@render field(`${name} %`, hint, sizing[key], usual.sizing[key], key === "risk_pct" ? 0.25 : 1, (value) => set("sizing", key, value))}
+    {#each LIMITS as [key, limit, name, hint, step] (key)}
+      {@render field(limit === "account" ? `${name} ×` : `${name} %`, hint, sizing[key], usual.sizing[key], step, (value) => set("sizing", key, value))}
       {#if limit === "risk" && capped}
         <p class="does" role="status">
           <strong>Capped.</strong>
@@ -237,7 +247,17 @@
         </p>
       {:else if does(limit)}<p class="muted does">{does(limit)}</p>{/if}
     {/each}
-    {#if signals}<p class="muted does">The smallest of the three sets the size of a trade.</p>{/if}
+    {#if signals}<p class="muted does">The smallest of the four sets the size of a trade.</p>{/if}
+    {#if sizing.leverage > 1}
+      <p class="muted does">UK brokers lend up to 30× on major currencies, 20× on other currencies and gold, 10× on other commodities and 5× on shares. The test goes no further.</p>
+      {#if lost}<p class="does" role="status"><strong>The broker closed {lost} {lost === 1 ? "position" : "positions"}.</strong> The account was down to half the margin {lost === 1 ? "it" : "they"} needed.</p>{/if}
+      {#if free.length}
+        <p class="does" role="status">
+          <strong>Borrowing is free here, so these figures are too good.</strong> Overnight is 0 for {free.join(", ")}.
+          {#if costs}<button disabled={busy} onclick={() => setCost("financing_bps", INTEREST)}>Set Overnight to {INTEREST} bps</button>{:else}Set it under Costs.{/if}
+        </p>
+      {/if}
+    {/if}
     {@render field("Default stop %", "For a position whose strategy gives it no stop, in percent of the price. The app closes it at a close that far against it, in signals too. 0 is none", sizing.stop_pct, usual.sizing.stop_pct, 0.5, (value) => set("sizing", "stop_pct", value))}
     {#if unsized}<p class="does" role="status"><strong>These do nothing in this test.</strong> Its positions have no stop, and without one there is nothing to work out a size from. Set the default stop above 0.</p>
     {:else if lent}<p class="muted does">Used for {lent === signals ? "every trade" : `${lent} of ${signals} trades`}: the strategy gives {lent === 1 ? "it" : "them"} no stop.</p>

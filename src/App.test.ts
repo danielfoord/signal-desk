@@ -258,7 +258,7 @@ describe("the window", () => {
     await fireEvent.input(await screen.findByLabelText("Risk per trade (%)"), { target: { value: "0.5" } });
     await click("Save changes");
     await screen.findByText("Saved.");
-    expect((await api.settings()).sizing).toEqual({ risk_pct: 0.5, most_pct: 20, total_pct: 5, stop_pct: 5 });
+    expect((await api.settings()).sizing).toEqual({ risk_pct: 0.5, most_pct: 20, total_pct: 5, stop_pct: 5, leverage: 1 });
   });
 
   it("saves settings and keys", async () => {

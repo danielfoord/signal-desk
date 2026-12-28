@@ -12,7 +12,8 @@ const int SHORT = -1
 bool can_short = input.bool(true, "Can go short", tooltip = "SignalDesk leaves shorts off for stocks unless you turn them on in its Settings.")
 
 float risk_pct = input.float({RISK}, "Risk per trade, % of equity", minval = 0.01, maxval = 10.0, tooltip = "Lost if the price reaches the stop. More if it jumps past it.")
-float most_pct = input.float({MOST}, "Largest position, % of equity", minval = 0.1, maxval = 100.0)
+float most_pct = input.float({MOST}, "Largest position, % of equity", minval = 0.1, maxval = 3000.0)
+float leverage = input.float({LEVERAGE}, "Leverage", minval = 1.0, maxval = 30.0, tooltip = "How many times the equity a position may be worth. 1 borrows nothing. A broker's own limit, its interest and its margin calls aren't counted here.")
 float default_stop_pct = input.float({DEFAULT_STOP}, "Default stop, %", minval = 0.0, maxval = 50.0, tooltip = "For a position that the strategy gives no stop. It is closed after a close this far against it, until the next signal. 0 is none.")
 
 // TradingView's own EMA starts from the first close. SignalDesk's starts from a simple average.
@@ -57,7 +58,7 @@ float distance = target == FLAT or na(stop) ? 0.0 : target * (close - stop) / cl
 bool by_default = target != FLAT and distance <= 0.0 and default_stop_pct > 0.0
 if by_default
     distance := default_stop_pct / 100.0
-float part = distance > 0.0 ? math.min(risk_pct / distance, most_pct) / 100.0 : 0.0
+float part = distance > 0.0 ? math.min(risk_pct / distance, most_pct, 100.0 * leverage) / 100.0 : 0.0
 float unit_price = strategy.convert_to_account(close * syminfo.pointvalue)
 float units = part * strategy.equity / unit_price
 var int without_stop = 0

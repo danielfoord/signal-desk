@@ -249,6 +249,7 @@ impl Holding {
             stake: Some(self.stake),
             gain: Some(self.gain),
             open,
+            by_broker: false,
         }
     }
 }
@@ -353,6 +354,7 @@ fn follow(members: &Members, shares: Vec<Share>, against: &Symbol, cost_bps: f64
         done.hold_drawdown = done.hold_drawdown.max(1.0 - hold / hold_peak);
         done.held += usize::from(!owned.is_empty());
         done.in_use_pct += invested / worth * 100.0;
+        done.most_leverage = done.most_leverage.max(invested / worth);
         done.balance.push(Balance { paid_in, value: worth, hold: idle + units * close(against).unwrap_or(0.0) });
         done.curve.push(Point {
             time: day.into(),

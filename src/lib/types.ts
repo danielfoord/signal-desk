@@ -137,6 +137,8 @@ export interface Sizing {
   total_pct: number;
   /** The stop of a position whose strategy gives it none, in percent of the price. 0 is none. */
   stop_pct: number;
+  /** How many times the account all positions together may be worth. 1 borrows nothing. */
+  leverage: number;
 }
 
 /** The money a backtest is made with. */
@@ -234,6 +236,8 @@ export interface Stats {
   time_in_market_pct: number;
   worst_loss_pct: number;
   largest_position_pct: number;
+  /** The most that all positions together were worth, as times the account. */
+  most_leverage: number;
 }
 
 export interface Trade {
@@ -253,6 +257,8 @@ export interface Trade {
   stake: number | null;
   gain: number | null;
   open: boolean;
+  /** Closed by the broker, because too little of the account was left for what was borrowed. */
+  by_broker: boolean;
 }
 
 export interface Backtest {
@@ -276,7 +282,7 @@ export interface Backtest {
   default_stops: number;
 }
 
-/** The user's three limits, and the account itself. */
+/** The user's three limits, and the account with its leverage. */
 export type Limit = "risk" | "most" | "total" | "account";
 
 /** Signals whose positions the same limits held back, also where that left nothing. */

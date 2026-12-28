@@ -25,6 +25,7 @@
     ["Sortino", stats.sortino.toFixed(2)],
     ["Worst loss", `${stats.worst_loss_pct.toFixed(2)}%`],
     ["Largest position", `${stats.largest_position_pct.toFixed(1)}%`],
+    ["Most leverage used", `${stats.most_leverage.toFixed(1)}×`],
     ["Trades", String(stats.trades)],
     ["Win rate", `${stats.win_rate_pct.toFixed(0)}%`],
     ["Profit factor", stats.profit_factor?.toFixed(2) ?? "–"],
@@ -362,7 +363,7 @@
         <section class={{ stale }} aria-label="Trades">
           {#if result}
           <table>
-            <thead><tr><th>#</th>{#if together}<th class="l">Instrument</th>{/if}<th class="l">Side</th><th>Entry</th><th>Price</th><th>Exit</th><th>Price</th><th>Bars</th><th>Size</th><th>Put in</th><th>Position</th><th>Account</th><th>Made</th></tr></thead>
+            <thead><tr><th>#</th>{#if together}<th class="l">Instrument</th>{/if}<th class="l">Side</th><th>Entry</th><th>Price</th><th>Exit</th><th>Price</th><th>Bars</th><th>Size</th><th title="What the position was worth when it was opened">{result.sizing.leverage > 1 ? "Worth" : "Put in"}</th><th>Position</th><th>Account</th><th>Made</th></tr></thead>
             <tbody>
               {#each [...result.trades].reverse() as t, i (t.symbol + t.entry_time)}
                 <tr>
@@ -371,7 +372,7 @@
                   <td class="l {t.side === 'short' ? 'down' : 'up'}">{t.side === "short" ? "Short" : "Long"}</td>
                   <td class="mono">{isoDay(t.entry_time)}</td>
                   <td class="num">{price(t.entry_price)}</td>
-                  <td class="mono">{t.open ? "open" : isoDay(t.exit_time)}</td>
+                  <td class="mono">{t.open ? "open" : isoDay(t.exit_time)}{#if t.by_broker}{" "}<span class="down">by broker</span>{/if}</td>
                   <td class="num">{price(t.exit_price)}</td>
                   <td class="num">{t.bars}</td>
                   <td class="num">{t.size ? `${t.size.position_pct.toFixed(1)}%` : "no stop"}</td>
