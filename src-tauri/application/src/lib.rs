@@ -6,6 +6,7 @@ mod chat;
 mod error;
 mod news;
 pub mod ports;
+mod rates;
 mod reports;
 mod rotation;
 mod setup;
@@ -21,7 +22,7 @@ pub use error::{AppError, PortError};
 pub use news::{Agenda, Blackout};
 pub use reports::{Group, Terms, Tested};
 pub use rotation::{Change, RotationUpdate, RotationView, describe_rotation};
-pub use views::{BacktestView, ChartView, JournalRow, LeftOut, Mark, MemberView, ScorecardView, TogetherView, WatchRow};
+pub use views::{BacktestView, ChartView, JournalRow, LeftOut, LotView, Mark, MemberView, ScorecardView, TogetherView, WatchRow};
 
 use ports::{
     Account, CalendarFeed, CalendarStore, CandleStore, Claude, Clock, Exporter, Journal, MarketData, RotationJournal, SampleData, Scripts,
@@ -48,4 +49,6 @@ pub struct Desk {
     /// Daily candles of the rotation's funds. They go back further than the watchlist's, so they are kept apart.
     pub rotation_candles: Box<dyn CandleStore>,
     pub rotation_journal: Box<dyn RotationJournal>,
+    /// Daily candles of the pound in other currencies.
+    pub rate_candles: Box<dyn CandleStore>,
 }

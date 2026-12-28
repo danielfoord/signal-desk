@@ -114,9 +114,28 @@ export function fakeApi(now = Date.now()): Api {
     largest_position_pct: 12.5,
     most_leverage: 0.4,
   };
+  /** What one lot is worth in pounds, and how many units it is. */
+  const LOTS: Record<string, [number, number]> = { "EUR/USD": [80_000, 100_000], "XAU/USD": [270_000, 100] };
   // More risk makes more of everything, so that a change shows.
-  const tested = (symbols: string[], { sizing = structuredClone(settings.sizing), funds = settings.funds }: T.Terms) => {
-    const curve = candles.slice(50).map((c, i) => ({ time: c.time, strategy_pct: i * 0.0145 * sizing.risk_pct, buy_hold_pct: i * 0.05, drawdown_pct: (i % 9) / 3 }));
+  const tested = (symbols: string[], { sizing = structuredClone(settings.sizing), funds = settings.funds, smallest_lot }: T.Terms) => {
+    const lots: T.Lot[] = [];
+    const too_small: T.TooSmall[] = [];
+    const positions: { symbol: string; stake: number; lots: number | null }[] = [];
+    for (const symbol of symbols) {
+      const stake = funds.start / 8;
+      const [worth, units] = LOTS[symbol] ?? [0, 0];
+      const smallest = smallest_lot ?? settings.instruments.find((i) => i.symbol === symbol)?.smallest_lot ?? 0.01;
+      if (!worth || !smallest) {
+        positions.push({ symbol, stake, lots: null });
+        continue;
+      }
+      lots.push({ symbol, units: units * smallest, smallest, worth: worth * smallest, currency: "USD", rate: 1.3432, first_rate: "2012-01-02T00:00:00" });
+      const whole = Math.floor(stake / worth / smallest + 1e-9) * smallest;
+      if (whole) positions.push({ symbol, stake: whole * worth, lots: whole });
+      else too_small.push({ symbol, signals: 1, allowed: stake, worth: worth * smallest, worth_pct: (worth * smallest * 100) / funds.start, risk_pct: (worth * smallest * 8) / funds.start });
+    }
+    const does = positions.length ? sizing.risk_pct : 0;
+    const curve = candles.slice(50).map((c, i) => ({ time: c.time, strategy_pct: i * 0.0145 * does, buy_hold_pct: i * 0.05, drawdown_pct: (i % 9) / 3 }));
     let account: T.Balance = { paid_in: funds.start, value: funds.start, hold: funds.start };
     const balance = curve.map((point, i) => {
       const before = curve[i - 1] ?? point;
@@ -137,9 +156,11 @@ export function fakeApi(now = Date.now()): Api {
       default_stops: 0,
       goes_short: true,
       sizing,
-      stats: { ...stats, total_return_pct: 1.6 * sizing.risk_pct, max_drawdown_pct: 1.9 * sizing.risk_pct, most_leverage: sizing.leverage > 1 ? 0.8 * sizing.leverage : 0.4 },
+      lots,
+      too_small,
+      stats: { ...stats, ...(does ? {} : { trades: 0, cagr_pct: 0 }), total_return_pct: 1.6 * does, max_drawdown_pct: 1.9 * does, most_leverage: sizing.leverage > 1 ? 0.8 * sizing.leverage : 0.4 },
       without_stop: 0,
-      trades: symbols.map((symbol) => ({
+      trades: positions.map(({ symbol, stake, lots }) => ({
         symbol,
         side: "long" as const,
         entry_time: candles[60]!.time,
@@ -148,10 +169,11 @@ export function fakeApi(now = Date.now()): Api {
         exit_price: candles[90]!.close,
         bars: 30,
         return_pct: 3.2,
-        size: { stop: candles[60]!.close * 0.92, position_pct: 12.5, risk_pct: 1 },
+        size: { stop: candles[60]!.close * 0.92, position_pct: (stake * 100) / funds.start, risk_pct: (stake * 8) / funds.start },
         account_pct: 0.4,
-        stake: funds.start / 8,
-        gain: (funds.start / 8) * 0.032,
+        stake,
+        lots,
+        gain: stake * 0.032,
         open: false,
         // Five times the account is too much for it.
         by_broker: sizing.leverage >= 5,
@@ -241,11 +263,12 @@ export function fakeApi(now = Date.now()): Api {
           months: picks.map((held, i) => ({ month: `2026-${String(9 + i).padStart(2, "0")}-01`, held, shares: hold, return_pct: 1.2 - i * 0.6 })),
         };
       }
+      const shared = tested(inside.reverse(), terms);
       return {
         strategy: name,
         rule: name ? described(name) : [],
-        ...tested(inside.reverse(), terms),
-        members: inside.map((symbol, i) => ({ symbol, strategy: name ?? followed(symbol), from: candles[50]!.time, trades: 1, no_room: i * 3, without_stop: 0, account_pct: 0.4 - i * 0.3 })),
+        ...shared,
+        members: inside.map((symbol, i) => ({ symbol, strategy: name ?? followed(symbol), from: candles[50]!.time, trades: shared.trades.filter((t) => t.symbol === symbol).length, no_room: i * 3, without_stop: 0, account_pct: 0.4 - i * 0.3 })),
         left_out: [{ symbol: out!, why: "no candles yet" }],
         in_use_pct: 41,
         months: [],

@@ -1,12 +1,15 @@
 //! Reading only: the watchlist, a chart, a backtest and the scorecard.
 
-use crate::{AppError, BacktestView, ChartView, Desk, JournalRow, LeftOut, Mark, MemberView, ScorecardView, TogetherView, WatchRow};
+use crate::{
+    AppError, BacktestView, ChartView, Desk, JournalRow, LeftOut, LotView, Mark, MemberView, ScorecardView, TogetherView, WatchRow,
+};
 use serde::Deserialize;
 use signaldesk_domain::{
     DomainError,
     backtest::{self, Funds, Member},
     code::Run,
     indicators,
+    lots::Rates,
     market::{Instrument, Series, Symbol, Timeframe},
     rules::Rules,
     scorecard,
@@ -55,6 +58,8 @@ pub struct Terms {
     pub financing_bps: Option<f64>,
     /// Whether every instrument in the test may go short.
     pub short: Option<bool>,
+    /// The smallest lot of every instrument in the test that isn't a share. 0 is any size.
+    pub smallest_lot: Option<f64>,
     /// How many funds the rotation holds at once.
     pub hold: Option<usize>,
 }
@@ -66,7 +71,8 @@ impl Terms {
         settings.strategy = self.built_in.unwrap_or(settings.strategy);
         settings.rotation.hold = self.hold.unwrap_or(settings.rotation.hold);
         settings.rotation.cost_bps = self.cost_bps.unwrap_or(settings.rotation.cost_bps);
-        for Instrument { costs, short, .. } in &mut settings.instruments {
+        for Instrument { costs, short, lots, .. } in &mut settings.instruments {
+            lots.smallest = self.smallest_lot.or(lots.smallest);
             *short = self.short.or(*short);
             costs.cost_bps = self.cost_bps.unwrap_or(costs.cost_bps);
             costs.financing_bps = self.financing_bps.unwrap_or(costs.financing_bps);
@@ -81,11 +87,20 @@ struct Prepared<'a> {
     plan: Plan<'a>,
     series: Series,
     run: Option<Run>,
+    rates: Option<Rates>,
 }
 
 impl Prepared<'_> {
     fn plan(&self) -> Plan<'_> {
         self.plan.after(self.run.as_ref())
+    }
+
+    fn member<'a>(&'a self, instrument: &'a Instrument) -> Member<'a> {
+        Member { instrument, series: &self.series, plan: self.plan(), rates: self.rates.as_ref() }
+    }
+
+    fn lots(&self, instrument: &Instrument) -> Option<LotView> {
+        LotView::of(instrument, &self.series, self.rates.as_ref())
     }
 }
 
@@ -181,7 +196,11 @@ impl Desk {
             let news = self.blackout(&settings, instrument, calendar.as_ref()).map(|b| b.reason);
             Proposal::from_rule(&series, plan, instrument, timeframe, &settings.sizing).ok().map(|p| p.decide(None, news))
         });
-        let report = backtest::run(&series, plan, instrument, timeframe, plan.warm_up(), &settings.sizing, &settings.funds);
+        let report = {
+            // In any size: a chart doesn't wait for exchange rates.
+            let member = Member { instrument, series: &series, plan, rates: None };
+            backtest::run(member, timeframe, plan.warm_up(), &settings.sizing, &settings.funds)
+        };
         Ok(ChartView {
             symbol: symbol.to_string(),
             timeframe: timeframe.name(),
@@ -218,13 +237,14 @@ impl Desk {
         let (plan, series) = (ready.plan(), &ready.series);
         let warm_up = plan.warm_up();
         let from = last.map_or(warm_up, |n| series.len().saturating_sub(n).max(warm_up));
-        let report = backtest::run(series, plan, instrument, timeframe, from, &settings.sizing, &settings.funds);
+        let report = backtest::run(ready.member(instrument), timeframe, from, &settings.sizing, &settings.funds);
         Ok(BacktestView {
             strategy: plan.name().to_owned(),
             rule: plan.sentences(instrument.can_short(), &settings.sizing),
             goes_short: plan.goes_short(),
             caveat: plan.caveat(series),
             sizing: settings.sizing,
+            lots: ready.lots(instrument).into_iter().collect(),
             report,
         })
     }
@@ -248,9 +268,12 @@ impl Desk {
         plan.fits(timeframe, instrument.class)?;
         let series = candles()?;
         let run = self.run_code(plan, instrument, &series, timeframe)?;
-        let ready = Prepared { plan, series, run };
+        let ready = Prepared { plan, series, run, rates: None };
         let (needed, have) = (ready.plan().warm_up() + 1, ready.series.len());
-        if have < needed { Err(DomainError::NotEnoughCandles { needed, have }.into()) } else { Ok(ready) }
+        if have < needed {
+            return Err(DomainError::NotEnoughCandles { needed, have }.into());
+        }
+        Ok(Prepared { rates: self.rates(settings, instrument, &ready.series)?, ..ready })
     }
 
     /// Several instruments in one account. One that can't take part is left out, with the reason.
@@ -293,7 +316,7 @@ impl Desk {
                 LeftOut { symbol: instrument.symbol.to_string(), why }
             })
             .collect();
-        let members: Vec<_> = ready.iter().map(|(instrument, one)| Member { instrument, series: &one.series, plan: one.plan() }).collect();
+        let members: Vec<_> = ready.iter().map(|(instrument, one)| one.member(instrument)).collect();
         let shared = backtest::together(&members, timeframe, last, &settings.sizing, &settings.funds);
         let mut taking_part = Vec::new();
         for (part, member) in shared.parts.into_iter().zip(&members) {
@@ -312,6 +335,7 @@ impl Desk {
             rule: one_for_all.map(|plan| plan.sentences(can_short, &settings.sizing)).unwrap_or_default(),
             goes_short: members.iter().any(|m| m.plan.goes_short()),
             sizing: settings.sizing,
+            lots: ready.iter().filter_map(|(instrument, one)| one.lots(instrument)).collect(),
             members: taking_part,
             left_out,
             in_use_pct: shared.in_use_pct,

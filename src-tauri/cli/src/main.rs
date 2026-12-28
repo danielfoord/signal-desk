@@ -2,7 +2,7 @@
 
 use clap::{Parser, Subcommand};
 use signaldesk_application::{AppError, Desk, Group, Terms, Tested, describe, describe_rotation, ports::SignInStep};
-use signaldesk_domain::{market::Symbol, rotation::Entry};
+use signaldesk_domain::{backtest::Report, market::Symbol, rotation::Entry};
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
@@ -44,6 +44,19 @@ enum Command {
         #[arg(long, default_value_t = 10)]
         horizon: usize,
     },
+}
+
+/// Prints how many signals came to less than the smallest lot, which would otherwise look like a strategy that does little.
+fn too_small(report: &Report) {
+    for t in &report.too_small {
+        println!(
+            "{:<9} {} signals were smaller than the smallest lot: £{:.0} was allowed, and the lot was worth £{:.0}",
+            t.symbol.to_string(),
+            t.signals,
+            t.allowed,
+            t.worth
+        );
+    }
 }
 
 /// Prints what went wrong for single instruments; any of it makes the run fail.
@@ -108,6 +121,7 @@ fn run(desk: &Desk, command: Command) -> Result<ExitCode, AppError> {
                     m.strategy
                 );
             }
+            too_small(&view.report);
             for l in &view.left_out {
                 println!("{:<9} left out: {}", l.symbol, l.why);
             }
@@ -127,11 +141,11 @@ fn run(desk: &Desk, command: Command) -> Result<ExitCode, AppError> {
                 "{:<9} {:>6} {:>9} {:>9} {:>8} {:>7} {:>7} {:>6}",
                 "symbol", "bars", "return%", "hold%", "maxDD%", "sharpe", "trades", "win%"
             );
-            let mut problems = Vec::new();
+            let (mut problems, mut reports) = (Vec::new(), Vec::new());
             for i in &settings.instruments {
                 match desk.backtest(&i.symbol, settings.timeframe, None, Tested::Followed, &Terms::default()) {
                     Ok(r) => {
-                        let Some(s) = r.report.stats else {
+                        let Some(s) = &r.report.stats else {
                             println!("{:<9} no figures: {} positions without a stop", i.symbol.to_string(), r.report.without_stop);
                             continue;
                         };
@@ -146,10 +160,12 @@ fn run(desk: &Desk, command: Command) -> Result<ExitCode, AppError> {
                             s.trades,
                             s.win_rate_pct
                         );
+                        reports.push(r.report);
                     }
                     Err(e) => problems.push((i.symbol.to_string(), e)),
                 }
             }
+            reports.iter().for_each(too_small);
             Ok(report(&problems))
         }
         Command::Rotation { offline } => {

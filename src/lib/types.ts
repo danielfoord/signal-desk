@@ -18,6 +18,10 @@ export interface Instrument {
   short?: boolean | null;
   /** The name of the user's strategy it follows. Without one it is the built-in rule. */
   strategy?: string | null;
+  /** How many units one lot is. Without a say, what brokers agree on. Shares have no lots. */
+  lot_units?: number | null;
+  /** What positions are a multiple of. Without a say it is 0.01, and 0 is any size. */
+  smallest_lot?: number | null;
 }
 
 export type OperandKind = "number" | "open" | "high" | "low" | "close" | "sma" | "ema" | "rsi" | "highest_high" | "lowest_low" | "opening_high" | "opening_low" | "previous_high" | "previous_low" | "bollinger_upper" | "bollinger_lower" | "vwap_from_low" | "vwap_from_high" | "buy_block_top" | "buy_block_bottom" | "sell_block_top" | "sell_block_bottom";
@@ -159,6 +163,8 @@ export interface Terms {
   financing_bps?: number;
   /** Whether every instrument in the test may go short. */
   short?: boolean;
+  /** The smallest lot of all of them but shares. 0 is any size. */
+  smallest_lot?: number;
   /** How many funds the rotation holds at once. */
   hold?: number;
 }
@@ -256,6 +262,8 @@ export interface Trade {
   /** The money in it when it was opened, and what it made. Null without a stop. */
   stake: number | null;
   gain: number | null;
+  /** Null where any size may be traded. */
+  lots: number | null;
   open: boolean;
   /** Closed by the broker, because too little of the account was left for what was borrowed. */
   by_broker: boolean;
@@ -269,6 +277,8 @@ export interface Backtest {
   goes_short: boolean;
   caveat: string | null;
   sizing: Sizing;
+  /** Of what isn't traded in any size. */
+  lots: Lot[];
   /** Of the whole account. Null if any position had no stop. */
   stats: Stats | null;
   without_stop: number;
@@ -280,6 +290,34 @@ export interface Backtest {
   held_back: HeldBack[];
   /** How many of those signals got the default stop, because the strategy gave none. */
   default_stops: number;
+  /** Signals that opened nothing, because the smallest lot was too much. */
+  too_small: TooSmall[];
+}
+
+/** The smallest lot of an instrument, at the last candle of a test. */
+export interface Lot {
+  symbol: string;
+  units: number;
+  smallest: number;
+  /** In pounds. */
+  worth: number;
+  /** The currency of the price, and how much of it a pound was. */
+  currency: string;
+  rate: number;
+  /** The first day with a rate, which also counts for what is before it. */
+  first_rate: string | null;
+}
+
+/** The figures are those of the middle one of the signals. */
+export interface TooSmall {
+  symbol: string;
+  signals: number;
+  /** The position that the limits allowed, and what the smallest lot was worth, in pounds. */
+  allowed: number;
+  worth: number;
+  /** The smallest lot, and what it would have lost at the stop, in percent of the account. */
+  worth_pct: number;
+  risk_pct: number;
 }
 
 /** The user's three limits, and the account with its leverage. */

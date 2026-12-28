@@ -22,6 +22,12 @@ pub enum AppError {
     NoData(String),
     /// The rotation can't be tested without a year of its first fund.
     NoFund(String),
+    /// Lots can't be counted without what a pound is in the currency of the price.
+    NoRate {
+        symbol: String,
+        pair: String,
+        why: String,
+    },
     SignedOut,
 }
 
@@ -37,6 +43,9 @@ impl fmt::Display for AppError {
                     f,
                     "it takes a year of candles of {symbol}, the rotation's first fund: get the funds' candles on the Rotation screen"
                 )
+            }
+            Self::NoRate { symbol, pair, why } => {
+                write!(f, "lots of {symbol} need the rate of {pair}: {why}. Set the smallest lot to 0 to test it in any size")
             }
             Self::NoData(symbol) => {
                 write!(f, "no candles for {symbol} yet: Fetch and analyse gets them, for the timeframe on the chart")

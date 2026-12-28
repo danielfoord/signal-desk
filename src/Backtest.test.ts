@@ -201,6 +201,47 @@ it("tests shorts where they are off, says why there are none, and saves it for t
   expect((await screen.findByText("No shorts to test.")).parentElement!.textContent).toContain("This strategy never goes short");
 });
 
+it("rounds down to lots, says what a signal below the smallest would take, and tests another one", async () => {
+  const { api, asked, backtest } = await open();
+  const inputs = () => screen.getByRole("complementary", { name: "Inputs" }).textContent!;
+  const trades = () => screen.getByRole("region", { name: "Trades" }).textContent!;
+  // Shares have no lots, so there is nothing to round.
+  expect(field("Smallest lot").placeholder).toBe("0");
+  expect(inputs()).toContain("Shares are traded in any size, so this does nothing here.");
+  expect(screen.queryByRole("columnheader", { name: "Lots" })).toBeNull();
+  await choose("Instrument", "EUR/USD");
+  await asked(2);
+  expect(field("Smallest lot").placeholder).toBe("0.01");
+  // An eighth of £3,000 is £375, and 0.01 lots are £800.
+  await waitFor(() => expect(inputs()).toContain("1 of 1 signals came to less than a lot, so nothing was opened."));
+  expect(inputs()).toContain("Typically £375 was allowed, and the smallest lot was worth £800. One would take Largest position 26.7% and Risk per trade 2.2%, or an account about 2.2 times as large.");
+  expect(inputs()).toContain("0.01 lots of EUR/USD are 1,000 units, worth £800 at the last price, with £1 at 1.3432 USD.");
+  expect(trades()).toContain("No trades. The positions came to less than the smallest lot.");
+  await type("Smallest lot", "0.001");
+  await waitFor(() => expect(backtest).toHaveBeenCalledWith("EUR/USD", "1day", null, null, { smallest_lot: 0.001 }));
+  await waitFor(() => expect(inputs()).not.toContain("came to less than a lot"));
+  const row = [...screen.getByRole("region", { name: "Trades" }).querySelectorAll("tbody td")].map((cell) => cell.textContent);
+  expect(row.slice(7, 10)).toEqual(["10.7%", "0.004", "£320"]);
+  // Shares don't take it over, and it is still there for the one it was set for.
+  await choose("Instrument", "AAPL");
+  await waitFor(() => expect(backtest.mock.lastCall).toEqual(["AAPL", "1day", null, null, {}]));
+  expect(screen.queryByRole("button", { name: "Save lots" })).toBeNull();
+  await choose("Instrument", "EUR/USD");
+  await click("Save lots");
+  await waitFor(async () => expect((await api.settings()).instruments.map((i) => i.smallest_lot ?? null)).toEqual([null, 0.001, null]));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Put back lots" })).toBeNull());
+  await type("Smallest lot", "0");
+  await waitFor(() => expect(screen.queryByRole("columnheader", { name: "Lots" })).toBeNull());
+});
+
+it("says so where nobody knows how many units a lot has", async () => {
+  const { api } = await open();
+  const { backtest } = api;
+  api.backtest = async (...of) => ({ ...(await backtest(...of)), lots: [], too_small: [] });
+  await choose("Instrument", "XAU/USD");
+  expect((await screen.findByText("XAU/USD is tested in any size.")).parentElement!.textContent).toContain("Say so in Settings");
+});
+
 it("tests the rotation by its picks of each month, whatever strategy is chosen", async () => {
   const { api } = await open();
   const together = vi.spyOn(api, "backtestTogether");

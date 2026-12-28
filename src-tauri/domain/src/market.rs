@@ -2,6 +2,7 @@
 
 use crate::{
     DomainError,
+    lots::Lots,
     portable::session::{new_york, weekday},
 };
 use chrono::{NaiveDateTime, TimeDelta};
@@ -90,6 +91,8 @@ pub struct Instrument {
     pub short: Option<bool>,
     #[serde(flatten)]
     pub costs: Costs,
+    #[serde(flatten)]
+    pub lots: Lots,
 }
 
 impl Instrument {
@@ -382,8 +385,14 @@ mod tests {
 
     #[test]
     fn the_user_decides_what_goes_short_and_the_class_does_until_then() {
-        let instrument =
-            |class, short| Instrument { symbol: Symbol::new("X").unwrap(), class, strategy: None, short, costs: Costs::default() };
+        let instrument = |class, short| Instrument {
+            symbol: Symbol::new("X").unwrap(),
+            class,
+            strategy: None,
+            short,
+            costs: Costs::default(),
+            lots: Lots::default(),
+        };
         for (class, usual) in [(AssetClass::Stock, false), (AssetClass::Forex, true), (AssetClass::Commodity, true)] {
             assert_eq!(instrument(class, None).can_short(), usual);
             assert!(instrument(class, Some(true)).can_short());

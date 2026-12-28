@@ -1,11 +1,12 @@
 <script lang="ts">
   import type { Desk } from "../lib/desk.svelte";
+  import { count, money, monthYear } from "../lib/format";
   import { inputsOf } from "../lib/rules";
   import type * as T from "../lib/types";
   import NumberField from "./NumberField.svelte";
 
   // `costs` are those of the settings, unless each instrument has its own.
-  let { desk, rules, own, rotation, costs, result, instrument, shortless, onchange, onedit, savecosts }: {
+  let { desk, rules, own, rotation, costs, result, instrument, tested, shortless, onchange, onedit, savecosts }: {
     desk: Desk;
     rules: T.Rules | null;
     own: boolean;
@@ -16,6 +17,8 @@
     result: T.Backtest | T.Together | null;
     /** The only one tested. Null is several. */
     instrument: T.Instrument | null;
+    /** All of them, but for the rotation's funds, which are shares. */
+    tested: T.Instrument[];
     /** Those tested that may not go short. */
     shortless: string[];
     /** Something was changed, put back or saved. */
@@ -43,6 +46,7 @@
     funds: trial.terms.funds !== undefined,
     sizing: trial.terms.sizing !== undefined,
     shorts: trial.terms.short !== undefined,
+    lots: trial.terms.smallest_lot !== undefined,
     rotation: trial.terms.hold !== undefined,
     costs: trial.terms.cost_bps !== undefined || trial.terms.financing_bps !== undefined,
   });
@@ -91,6 +95,25 @@
     return settings.instruments.filter((i) => !i.financing_bps).map((i) => i.symbol);
   });
   const lost = $derived(result?.trades.filter((t) => t.by_broker).length ?? 0);
+  const lotted = $derived(tested.filter((i) => i.class !== "stock"));
+  /** What the settings have. Nothing if each instrument has its own. */
+  const usualLot = $derived(!lotted.length ? 0 : instrument ? (instrument.smallest_lot ?? 0.01) : undefined);
+  /** Nobody said how many units a lot of these has. */
+  const unknown = $derived(result ? lotted.filter((i) => (trial.terms.smallest_lot ?? i.smallest_lot ?? 0.01) > 0 && !result.lots.some((l) => l.symbol === i.symbol) && !("left_out" in result && result.left_out.some((l) => l.symbol === i.symbol))) : []);
+  /** Upwards, so that what is said is enough. */
+  const up = (value: number) => count(Math.ceil(value * 10 - 1e-6) / 10);
+  /** The limits that keep the smallest lot out, and what each would have to be. */
+  function takes(t: T.TooSmall): string {
+    const { risk_pct, most_pct, total_pct, leverage } = result!.sizing;
+    const short = [
+      t.worth_pct > most_pct && `Largest position ${up(t.worth_pct)}%`,
+      t.risk_pct > risk_pct && `Risk per trade ${up(t.risk_pct)}%`,
+      t.risk_pct > total_pct && `Risk of all positions ${up(t.risk_pct)}%`,
+      t.worth_pct > 100 * leverage && `Leverage ${up(t.worth_pct / 100)}×`,
+    ].filter((limit) => limit !== false);
+    if (!short.length) return "Other positions had taken the room for it.";
+    return `One would take ${new Intl.ListFormat("en-GB").format(short)}, or an account about ${up(t.worth / t.allowed)} times as large.`;
+  }
   const COSTS: ["cost_bps" | "financing_bps", string, string][] = [
     ["cost_bps", "Each order, bps", "Paid to open and again to close. 10 bps is 0.10%"],
     ["financing_bps", "Overnight, bps a day", "For holding a position. Counted per trading day, so 2.4 bps is about 6% a year"],
@@ -116,6 +139,11 @@
     else trial.terms.short = value === "on";
     onchange();
   }
+  function setLot(value: number) {
+    if (value === usualLot) delete trial.terms.smallest_lot;
+    else trial.terms.smallest_lot = value;
+    onchange();
+  }
   function setCost(key: "cost_bps" | "financing_bps", value: number) {
     if (value === costs?.[key]) delete trial.terms[key];
     else trial.terms[key] = value;
@@ -128,6 +156,7 @@
       if (!tried) delete trial.terms.built_in;
     } else if (what === "shorts") delete trial.terms.short;
     else if (what === "rotation") delete trial.terms.hold;
+    else if (what === "lots") delete trial.terms.smallest_lot;
     else if (what !== "costs") delete trial.terms[what];
     else {
       delete trial.terms.cost_bps;
@@ -161,6 +190,10 @@
       const next = trial.terms.short;
       if (!(await desk.keep((settings) => settings.instruments.forEach((i) => { if (i.symbol === instrument?.symbol) i.short = next; })))) return;
       delete trial.terms.short;
+    } else if (what === "lots") {
+      const next = trial.terms.smallest_lot;
+      if (!(await desk.keep((settings) => settings.instruments.forEach((i) => { if (i.symbol === instrument?.symbol) i.smallest_lot = next; })))) return;
+      delete trial.terms.smallest_lot;
     } else if (what !== "costs") {
       const next = $state.snapshot({ funds, sizing }[what]);
       if (!(await desk.keep((settings) => Object.assign(settings, { [what]: next })))) return;
@@ -262,6 +295,22 @@
     {#if unsized}<p class="does" role="status"><strong>These do nothing in this test.</strong> Its positions have no stop, and without one there is nothing to work out a size from. Set the default stop above 0.</p>
     {:else if lent}<p class="muted does">Used for {lent === signals ? "every trade" : `${lent} of ${signals} trades`}: the strategy gives {lent === 1 ? "it" : "them"} no stop.</p>
     {:else if signals}<p class="muted does">Not used: the strategy sets its own stops.</p>{/if}
+  </div>
+  {@render head("Lots", "lots", instrument !== null && lotted.length > 0)}
+  <div class="box">
+    {@render field("Smallest lot", "Positions are rounded down to a multiple of it, and one that comes to less isn’t opened. 0 is any size", trial.terms.smallest_lot, usualLot, 0.01, setLot)}
+    {#if !lotted.length}<p class="muted does">Shares are traded in any size, so this does nothing here.</p>{/if}
+    {#each unknown as i (i.symbol)}<p class="does" role="status"><strong>{i.symbol} is tested in any size.</strong> Brokers differ on how many units a lot of it has. Say so in Settings, under Instruments.</p>{/each}
+    {#each result?.too_small ?? [] as t (t.symbol)}
+      <p class="does" role="status">
+        <strong>{instrument ? `${t.signals} of ${signals} signals` : `${t.symbol}: ${t.signals} ${t.signals === 1 ? "signal" : "signals"}`} came to less than a lot, so nothing was opened.</strong>
+        Typically {money(t.allowed)} was allowed, and the smallest lot was worth {money(t.worth)}. {takes(t)}
+      </p>
+    {/each}
+    {#each lotted.length ? (result?.lots ?? []) : [] as l (l.symbol)}
+      <p class="muted does">{count(l.smallest)} lots of {l.symbol} are {count(l.units)} {l.units === 1 ? "unit" : "units"}, worth {money(l.worth)} at the last price{l.currency === "GBP" ? "" : `, with £1 at ${count(l.rate)} ${l.currency}`}.
+        {#if l.first_rate && result?.curve[0] && result.curve[0].time < l.first_rate}Rates start in {monthYear(l.first_rate)}: before that, the first one counts.{/if}</p>
+    {/each}
   </div>
   {@render head("Shorts", "shorts", instrument !== null)}
   <div class="box">

@@ -4,7 +4,7 @@
   import StrategyOptions from "../components/StrategyOptions.svelte";
   import TestInputs from "../components/TestInputs.svelte";
   import { GROUPS, OWN, type Desk } from "../lib/desk.svelte";
-  import { gained, isoDay, minutesOf, money, monthYear, percent, price, span, timeframeName, timeframes, unstopped, withinTheDay } from "../lib/format";
+  import { count, gained, isoDay, minutesOf, money, monthYear, percent, price, span, timeframeName, timeframes, unstopped, withinTheDay } from "../lib/format";
   import { inCode } from "../lib/rules";
   import type * as T from "../lib/types";
 
@@ -83,6 +83,7 @@
     const before = all[i - 1]?.held ?? [];
     return { ...m, buy: m.held.filter((s) => !before.includes(s)), keep: m.held.filter((s) => before.includes(s)), sell: before.filter((s) => !m.held.includes(s)), cash: m.shares - m.held.length };
   }).reverse());
+  const inLots = $derived(result?.trades.some((t) => t.lots !== null) ?? false);
   const noRoom = $derived(together?.members.reduce((sum, m) => sum + m.no_room, 0) ?? 0);
   const group = $derived(trial.symbol in GROUPS ? (trial.symbol as keyof typeof GROUPS) : null);
   /** The rotation itself. Its picks decide, so no strategy, size or timeframe has a part in it. */
@@ -103,11 +104,12 @@
   });
   const text = $derived(rules?.code ?? shown);
   const instrument = $derived(desk.settings?.instruments.find((i) => i.symbol === trial.symbol));
+  /** Those tested. The rotation's funds are shares, and not on the watchlist. */
+  const tested = $derived(group === "*watchlist" ? (desk.settings?.instruments ?? []) : !group && instrument ? [instrument] : []);
   /** Those tested that may not go short. */
   const shortless = $derived.by(() => {
     if (trial.terms.short !== undefined) return trial.terms.short ? [] : [group ? "all" : trial.symbol];
     if (group === "*funds") return ["the rotation’s funds"];
-    const tested = group ? (desk.settings?.instruments ?? []) : instrument ? [instrument] : [];
     return tested.filter((i) => !(i.short ?? i.class !== "stock")).map((i) => i.symbol);
   });
   const costs = $derived(rotation || group === "*funds" ? { cost_bps: desk.settings!.rotation.cost_bps, financing_bps: 0 } : group ? null : (instrument ?? null));
@@ -117,9 +119,10 @@
   /** Something was changed, and it made no difference. Said out loud, or the test seems not to have run. */
   const nothing = $derived(before !== null && !stale && JSON.stringify([rows, account]) === JSON.stringify([before.rows, before.money]));
 
-  /** The terms that count here: the numbers of the built-in rule only do where it is what is tested, and the rotation has its own. */
+  /** The terms that count here: the numbers of the built-in rule only do where it is what is tested, lots do where something has them, and the rotation has its own. */
   function terms(): T.Terms {
-    const { built_in, hold, ...others } = $state.snapshot(trial.terms);
+    const { built_in, hold, smallest_lot, ...rest } = $state.snapshot(trial.terms);
+    const others = smallest_lot !== undefined && tested.some((i) => i.class !== "stock") ? { ...rest, smallest_lot } : rest;
     if (rotation) return Object.fromEntries(Object.entries({ funds: others.funds, cost_bps: others.cost_bps, hold }).filter(([, value]) => value !== undefined));
     return built_in && !rules && !own ? { ...others, built_in } : others;
   }
@@ -284,7 +287,7 @@
     <span class={["mono", { down: fault }]} aria-live="polite">{ran}</span>
   </div>
   <div class="columns">
-    <TestInputs {desk} {rules} {own} {rotation} {costs} {result} instrument={group ? null : (instrument ?? null)} {shortless} onchange={soon} onedit={edit} savecosts={costsCanBeSaved ? saveCosts : null} />
+    <TestInputs {desk} {rules} {own} {rotation} {costs} {result} instrument={group ? null : (instrument ?? null)} {tested} {shortless} onchange={soon} onedit={edit} savecosts={costsCanBeSaved ? saveCosts : null} />
     <div class="centre">
       {#if result?.stats}
         {#if account}
@@ -361,9 +364,11 @@
         </section>
       {:else}
         <section class={{ stale }} aria-label="Trades">
-          {#if result}
+          {#if result?.stats && !result.trades.length && result.too_small.length}
+            <p class="none" role="status"><strong>No trades.</strong> The positions came to less than the smallest lot. Lots, on the left, says what it would take.</p>
+          {:else if result}
           <table>
-            <thead><tr><th>#</th>{#if together}<th class="l">Instrument</th>{/if}<th class="l">Side</th><th>Entry</th><th>Price</th><th>Exit</th><th>Price</th><th>Bars</th><th>Size</th><th title="What the position was worth when it was opened">{result.sizing.leverage > 1 ? "Worth" : "Put in"}</th><th>Position</th><th>Account</th><th>Made</th></tr></thead>
+            <thead><tr><th>#</th>{#if together}<th class="l">Instrument</th>{/if}<th class="l">Side</th><th>Entry</th><th>Price</th><th>Exit</th><th>Price</th><th>Bars</th><th>Size</th>{#if inLots}<th>Lots</th>{/if}<th title="What the position was worth when it was opened">{result.sizing.leverage > 1 ? "Worth" : "Put in"}</th><th>Position</th><th>Account</th><th>Made</th></tr></thead>
             <tbody>
               {#each [...result.trades].reverse() as t, i (t.symbol + t.entry_time)}
                 <tr>
@@ -376,6 +381,7 @@
                   <td class="num">{price(t.exit_price)}</td>
                   <td class="num">{t.bars}</td>
                   <td class="num">{t.size ? `${t.size.position_pct.toFixed(1)}%` : "no stop"}</td>
+                  {#if inLots}<td class="num">{t.lots === null ? "–" : count(t.lots)}</td>{/if}
                   <td class="num">{t.stake === null ? "–" : money(t.stake)}</td>
                   <td class="num {t.return_pct < 0 ? 'down' : 'up'}">{percent(t.return_pct, 2)}</td>
                   <td class="num {(t.account_pct ?? 0) < 0 ? 'down' : 'up'}">{t.account_pct === null ? "–" : percent(t.account_pct, 2)}</td>
@@ -416,7 +422,7 @@
         <p class="muted verdict">Buy and hold puts all of the account in{rotation ? ` ${desk.settings?.rotation.symbols[0]}` : together ? ", in equal parts" : ""}, and pays no costs. Sharpe is the return for the ups and downs it took: higher is better.</p>
         <p class="muted verdict">
           {#if rotation}Of the whole account, costs included. The shares are levelled at the first open of each month, when what you add goes in too, so gains compound. Exchange rates are left out. The list of funds is the one you have now: picking it with hindsight flatters the past.
-          {:else}Of the whole account, costs included, without Claude or news blackouts. Every position is sized by what the account is worth by then, so gains compound. Exchange rates are left out.{/if}
+          {:else}Of the whole account, costs included, without Claude or news blackouts. Every position is sized by what the account is worth by then, so gains compound. {result?.lots.length ? "Lots go by what the pound was the day before. What it did to gains is left out." : "Exchange rates are left out."}{/if}
           {#if result && !rotation && stats.worst_loss_pct > result.sizing.risk_pct}The worst loss went past the risk of {result.sizing.risk_pct}%, by costs or a price beyond the stop.{/if}
           {#if stats.trades < 30}{stats.trades} trades is a small sample.{/if}
         </p>

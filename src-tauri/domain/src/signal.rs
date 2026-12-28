@@ -172,6 +172,7 @@ mod tests {
             strategy: None,
             short: None,
             costs: Costs::default(),
+            lots: Default::default(),
         };
         let strategy = Strategy { fast: 5, slow: 20, ..Strategy::default() };
         let series = wave(120);

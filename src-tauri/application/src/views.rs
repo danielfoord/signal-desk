@@ -71,8 +71,26 @@ pub struct BacktestView {
     pub caveat: Option<&'static str>,
     /// The limits it was run with.
     pub sizing: Sizing,
+    /// Its lots. Empty where it is traded in any size.
+    pub lots: Vec<LotView>,
     #[serde(flatten)]
     pub report: Report,
+}
+
+/// The smallest lot of an instrument, at the last candle of a test.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LotView {
+    pub symbol: String,
+    /// How many units it is.
+    pub units: f64,
+    pub smallest: f64,
+    /// In pounds.
+    pub worth: f64,
+    /// The currency of the price, and how much of it a pound was.
+    pub currency: String,
+    pub rate: f64,
+    /// The first day with a rate, which also counts for what is before it. None for prices in pounds.
+    pub first_rate: Option<NaiveDateTime>,
 }
 
 /// One of several instruments in the same account.
@@ -97,6 +115,8 @@ pub struct TogetherView {
     /// Whether any of them would open a short where that is allowed.
     pub goes_short: bool,
     pub sizing: Sizing,
+    /// The lots of those that aren't traded in any size.
+    pub lots: Vec<LotView>,
     pub members: Vec<MemberView>,
     pub left_out: Vec<LeftOut>,
     /// How much of the account was in positions, on average.

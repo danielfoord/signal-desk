@@ -169,20 +169,25 @@
         <div class="ph"><h2>Instruments</h2></div>
         <div class="box">
           <table>
-            <thead><tr><th>Symbol</th><th class="l">Class</th><th>Cost bps</th><th>Financing bps/day</th><th class="l">Shorts</th><th></th></tr></thead>
+            <thead><tr><th>Symbol</th><th class="l">Class</th><th>Cost bps</th><th>Financing bps/day</th><th title="How many units one lot is. Empty is the usual">Units in a lot</th><th title="What positions are a multiple of in backtests. 0 is any size">Smallest lot</th><th class="l">Shorts</th><th></th></tr></thead>
             <tbody>
               {#each draft.instruments as instrument, i (i)}
                 <tr>
-                  <td><input bind:value={instrument.symbol} aria-label="Symbol" required /></td>
+                  <td><input class="symbol" bind:value={instrument.symbol} aria-label="Symbol" required /></td>
                   <td class="l"><select bind:value={instrument.class} aria-label="Market"><option value="stock">Stock</option><option value="forex">Forex</option><option value="commodity">Commodity</option></select></td>
                   <td><input class="mono" type="number" step="0.1" bind:value={instrument.cost_bps} aria-label="Cost" /></td>
                   <td><input class="mono" type="number" step="0.1" bind:value={instrument.financing_bps} aria-label="Financing" /></td>
+                  {#if instrument.class === "stock"}<td class="muted" colspan="2">Any size</td>{:else}
+                  <td><input class="mono" type="number" step="any" min="0.001" placeholder="usual" bind:value={instrument.lot_units} aria-label="Units in a lot" /></td>
+                  <td><input class="mono" type="number" step="any" min="0" placeholder="0.01" bind:value={instrument.smallest_lot} aria-label="Smallest lot" /></td>
+                  {/if}
                   <td class="l"><input type="checkbox" checked={instrument.short ?? instrument.class !== "stock"} onchange={(e) => (instrument.short = e.currentTarget.checked)} aria-label="May go short" /></td>
                   <td><button type="button" class="quiet" onclick={() => draft?.instruments.splice(i, 1)}>Remove</button></td>
                 </tr>
               {/each}
             </tbody>
           </table>
+          <p class="muted">Backtests round forex and commodities down to whole lots. With most brokers a lot is 100,000 units of a currency, 100 ounces of gold, 5,000 of silver or 1,000 barrels of oil. Check yours.</p>
           <p><button type="button" onclick={add}>Add instrument</button></p>
         </div>
       </section>
@@ -199,6 +204,11 @@
   .field { display: grid; grid-template-columns: 180px 1fr auto; align-items: center; gap: 12px; padding: 4px 0; }
   .check { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
   .impacts { display: flex; gap: 16px; }
-  td input:not([type="checkbox"]) { width: 100%; min-width: 60px; }
+  td input:not([type="checkbox"]) { width: 100%; min-width: 56px; padding: 0 6px; }
+  td input.symbol { min-width: 72px; }
+  td input[aria-label="Units in a lot"] { min-width: 64px; }
+  th { white-space: normal; vertical-align: bottom; }
+  /* All of its columns fit in the smallest window. */
+  :is(th, td) { padding: 0 4px; }
   .actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; align-items: center; gap: 12px; }
 </style>

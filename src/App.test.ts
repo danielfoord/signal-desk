@@ -199,7 +199,9 @@ describe("the window", () => {
     expect(screen.getByText(/Account adds up the trades/)).toBeTruthy();
     expect(screen.getByText("XAU/USD left out:").parentElement!.textContent).toContain("no candles yet");
     expect(screen.getByText(/3 signals found the account full/)).toBeTruthy();
-    expect(screen.getByRole("region", { name: "Trades" }).textContent).toContain("EUR/USD");
+    expect(screen.getByRole("region", { name: "Trades" }).textContent).toContain("AAPL");
+    // Too little of the account for the smallest lot, which is said with its name.
+    expect(screen.getByText(/^EUR\/USD: 1 signal came to less than a lot/)).toBeTruthy();
     // One strategy for all of them.
     await choose("Timeframe", "15min");
     await choose("Strategy", "30-minute opening range breakout");
