@@ -33,7 +33,7 @@ Claude gives its judgement and can only hold a new position back.
 | Default stop | The stop of a position whose strategy gives it none: 5% from the close that decides it, until the user says otherwise. The app closes the position at the first close at or past it, and opens none until the strategy wants something else. 0 is none. |
 | Risk | What a position loses at its stop, in percent of the account. A price that jumps past the stop loses more. |
 | Size | How much of the account a position may use: the risk divided by the distance to the stop, up to the largest position. |
-| Limit | What keeps a position from being larger: its risk, the largest position, the risk of all positions, or the account with its leverage. The smallest counts, so raising one can change nothing. |
+| Limit | What keeps a position from being larger: its risk, the largest position, the risk of all positions, or the account with its leverage. The smallest counts, so raising one can change nothing. One that does nothing says so on the screen, with what it would take. |
 | Room | What the open positions leave for a new one: of the total risk, and of the account. |
 | Leverage | How many times the account all positions together may be worth. 1 borrows nothing, and is what it is until the user changes it. |
 | Margin | The account's own money that a broker asks for with a position: a thirtieth of what it is worth for major currencies, a twentieth for other currencies and gold, a tenth for other commodities, a fifth for shares. |

@@ -21,6 +21,19 @@
 
   const limits: [keyof T.Sizing, string, number][] = [["risk_pct", "Risk per trade (%)", 0.01], ["most_pct", "Largest position (%)", 0.1], ["total_pct", "Risk of all positions (%)", 0.01], ["leverage", "Leverage (times the account)", 1], ["stop_pct", "Default stop (%)", 0]];
 
+  const short = (value: number) => String(Math.round(value * 10) / 10);
+  /** The limits that can't do anything beside the others, whatever the strategies say: each instrument has one position at most. */
+  const idle = $derived.by((): Partial<Record<keyof T.Sizing, string>> => {
+    const count = draft?.instruments.length ?? 0;
+    if (!draft || !count) return {};
+    const { risk_pct, most_pct, total_pct } = draft.sizing;
+    const each = count === 1 ? "One instrument" : `${count} instruments`;
+    return {
+      ...(risk_pct > 0 && count * risk_pct < total_pct && { total_pct: `${each} at ${short(risk_pct)}% risk ${count * risk_pct === 1 ? "is" : "are"} ${short(count * risk_pct)}% at most, so this only counts below that.` }),
+      ...(most_pct > 0 && count * most_pct <= 100 && { leverage: `It counts once your positions together are worth more than the account. ${each} at ${short(most_pct)}% each ${count === 1 ? "is" : "are"} ${short(count * most_pct)}% at most. That takes a largest position over ${short(100 / count)}%, and enough risk per trade to fill it.` }),
+    };
+  });
+
   onMount(() =>
     void desk.attempt("Loading", async () => {
       draft = await desk.api.settings();
@@ -141,6 +154,7 @@
         <div class="box">
           {#each limits as [key, name, least] (key)}
             <label class="field"><span class="muted">{name}</span><input type="number" min={least} max={{ risk_pct: 10, most_pct: 3000, total_pct: 100, leverage: 30, stop_pct: 50 }[key]} step="any" required bind:value={draft.sizing[key]} /></label>
+            {#if idle[key]}<p class="muted idle" role="status"><strong>Does nothing with these limits.</strong> {idle[key]}</p>{/if}
           {/each}
           <p class="muted">In percent of your account, but for leverage and the default stop. Risk is what a position loses at its stop. A price that jumps past the stop loses more.</p>
           <p class="muted">Leverage is how many times your account all positions together may be worth, in signals too. 1 borrows nothing. Losses grow with it, and a broker closes your positions once half of the margin is gone.</p>
@@ -197,6 +211,8 @@
   section { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; }
   .box { padding: 8px 12px; }
   .field { display: grid; grid-template-columns: 180px 1fr auto; align-items: center; gap: 12px; padding: 4px 0; }
+  .idle { margin: 0 0 8px; }
+  .idle strong { color: var(--ink); }
   .check { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
   .impacts { display: flex; gap: 16px; }
   td input:not([type="checkbox"]) { width: 100%; min-width: 60px; }
