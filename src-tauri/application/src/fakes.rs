@@ -55,6 +55,7 @@ struct State {
     readings: usize,
     fail_sentiment: bool,
     reviewed_with_news: bool,
+    to_show: Option<ToShow>,
 }
 
 impl Default for State {
@@ -89,6 +90,7 @@ impl Default for State {
             readings: 0,
             fail_sentiment: false,
             reviewed_with_news: false,
+            to_show: None,
         }
     }
 }
@@ -498,6 +500,19 @@ impl CandleStore for Rates {
     }
 }
 
+impl Requests for World {
+    fn leave(&self, test: &ToShow) -> Result<(), PortError> {
+        self.0.lock().unwrap().to_show = Some(test.clone());
+        Ok(())
+    }
+    fn waiting(&self) -> bool {
+        self.0.lock().unwrap().to_show.is_some()
+    }
+    fn take(&self) -> Result<Option<ToShow>, PortError> {
+        Ok(self.0.lock().unwrap().to_show.take())
+    }
+}
+
 impl RotationJournal for World {
     fn read(&self) -> Result<Vec<Entry>, PortError> {
         Ok(self.0.lock().unwrap().rotation.clone())
@@ -541,6 +556,7 @@ pub fn desk(world: World) -> (Desk, World) {
         calendar_store: Box::new(world.clone()),
         exporter: Box::new(world.clone()),
         scripts: Box::new(world.clone()),
+        requests: Box::new(world.clone()),
         rotation_candles: Box::new(Funds(world.clone())),
         rotation_journal: Box::new(world.clone()),
         rate_candles: Box::new(Rates(world.clone())),

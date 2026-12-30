@@ -53,6 +53,16 @@
       : [],
   );
 
+  // svelte-ignore state_referenced_locally
+  let seen = desk.outside;
+  /** Another program changed what the figures were worked out from. */
+  $effect(() => {
+    if (desk.outside === seen) return;
+    seen = desk.outside;
+    stats = null;
+    none = tested = done = converted = "";
+  });
+
   /** Checks the code a moment after the last change to it. */
   $effect(() => {
     if (editing?.rules.code === undefined) return;

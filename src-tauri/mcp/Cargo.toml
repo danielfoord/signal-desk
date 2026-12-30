@@ -1,0 +1,24 @@
+[package]
+name = "signaldesk-mcp"
+version = "0.0.0"
+description = "SignalDesk's strategies and backtests for Claude Code and other MCP clients"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+signaldesk-domain.workspace = true
+signaldesk-application.workspace = true
+signaldesk-infrastructure.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rmcp = { version = "3.17", default-features = false, features = ["macros", "server", "transport-io"] }
+tokio = { version = "1.55", features = ["rt"] }
+
+[dev-dependencies]
+rmcp = { version = "3.17", default-features = false, features = ["client"] }
+tokio = { version = "1.55", features = ["io-util", "macros"] }
+
+[lints]
+workspace = true

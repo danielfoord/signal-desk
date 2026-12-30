@@ -1,6 +1,6 @@
 //! What the use cases need from outside. `infrastructure` brings the real ones, the tests bring fakes.
 
-use crate::{ChatTurn, PortError};
+use crate::{ChatTurn, PortError, Terms};
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 use signaldesk_domain::{
@@ -206,6 +206,26 @@ pub trait Exporter: Send + Sync {
     fn check_pine(&self, decision: &str) -> Result<(), String>;
     /// A Pine Script strategy for TradingView, around the part that decides. Gives the file it wrote.
     fn pine(&self, rules: &Rules, decision: &str, sizing: &Sizing) -> Result<PathBuf, PortError>;
+}
+
+/// A backtest that a program outside the window asks it to show.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToShow {
+    pub symbol: Symbol,
+    pub timeframe: Timeframe,
+    /// How many of the latest candles. None is all.
+    pub last: Option<usize>,
+    /// By its name. None is the built-in rule.
+    pub strategy: Option<String>,
+    pub terms: Terms,
+}
+
+/// Where a request to the window waits until the window takes it. There is one at most: a newer one replaces it.
+pub trait Requests: Send + Sync {
+    fn leave(&self, test: &ToShow) -> Result<(), PortError>;
+    fn waiting(&self) -> bool;
+    /// Gives it once.
+    fn take(&self) -> Result<Option<ToShow>, PortError>;
 }
 
 pub trait Webhook: Send + Sync {

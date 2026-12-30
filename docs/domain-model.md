@@ -44,6 +44,7 @@ Claude gives its judgement and can only hold a new position back.
 | Funds | The money a backtest is made with: what the account starts with, and what is paid in each month. |
 | First £1 | What £1 that was in the account from the start became. What is paid in later is no gain, so this isn't the profit on all that was paid in. |
 | Terms | What one backtest takes in place of the settings: sizes, funds, costs, whether shorts are allowed, the smallest lot, how many funds the rotation holds, or the built-in rule's numbers. It changes no signal until the user saves it. |
+| Request | A backtest that a program outside the window asks it to show. It waits until the window takes it, and changes no setting. |
 | Journal | Every signal made going forward. It is only added to. |
 | Scorecard | How journalled signals did, split by whether Claude agreed. |
 | Rotation | A few funds ranked once a month, of which the best are held in equal shares until the next. It is off until the user turns it on. |
@@ -91,11 +92,16 @@ Claude gives its judgement and can only hold a new position back.
     Without a rate the instrument can't be tested, unless its smallest lot is 0. Signals and the figures beside a chart are in
     percent of the account and know nothing of lots.
 
+16. Another program may keep strategies, say what follows them and change the sizes, funds and costs, through the same checks as
+    the window. It makes no signal, sees no key and downloads nothing: it tests on the candles that are there. An open window shows
+    what was changed within a second or two. What the user has typed there and not saved stays, but what is saved from the
+    window is only what the user changed, never the rest of an old copy.
+
 ## Layers
 
 `domain` holds the above and does no input or output. `application` holds the use cases and the ports they need.
 `infrastructure` implements the ports (files, Twelve Data, Claude, the script engine, Forex Factory's calendar, the keychain).
-`src-tauri/src` and `cli` only call the application. In the interface, only `src/lib/tauri.ts` knows of Tauri.
+`src-tauri/src`, `cli` and `mcp` only call the application. In the interface, only `src/lib/tauri.ts` knows of Tauri.
 Tests in both languages fail if a layer reaches the wrong way.
 
 ## MetaTrader

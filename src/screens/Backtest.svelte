@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import Equity from "../components/Equity.svelte";
   import StrategyOptions from "../components/StrategyOptions.svelte";
   import TestInputs from "../components/TestInputs.svelte";
@@ -240,6 +240,15 @@
       (e) => { if (!stale) desk.problems = [String(e)]; },
     );
     return () => { stale = true; };
+  });
+
+  // svelte-ignore state_referenced_locally
+  let seen = desk.outside;
+  /** Another program changed what the figures were worked out from. */
+  $effect(() => {
+    if (desk.outside === seen) return;
+    seen = desk.outside;
+    untrack(soon);
   });
 
   onMount(run);

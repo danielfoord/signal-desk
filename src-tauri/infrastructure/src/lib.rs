@@ -21,7 +21,7 @@ pub use ant::Ant;
 pub use calendar::ForexFactory;
 pub use claude::Anthropic;
 pub use exports::Exports;
-pub use files::{CsvCandles, JsonCalendar, JsonSentiments, JsonlJournal, JsonlRotation, TomlSettings};
+pub use files::{CsvCandles, JsonCalendar, JsonRequests, JsonSentiments, JsonlJournal, JsonlRotation, TomlSettings};
 pub use keychain::{Keychain, Vault};
 pub use mql5::indicator;
 pub use sample::Sample;
@@ -30,7 +30,10 @@ pub use twelve_data::TwelveData;
 pub use webhook::HttpWebhook;
 
 use chrono::{NaiveDateTime, Utc};
-use signaldesk_application::{Desk, ports::Clock};
+use signaldesk_application::{
+    Desk, PortError,
+    ports::{Clock, Secret, Secrets},
+};
 use std::path::{Path, PathBuf};
 
 pub struct SystemClock;
@@ -64,10 +67,29 @@ pub fn desk(folder: &Path) -> Desk {
         calendar_store: Box::new(JsonCalendar::new(folder.join("calendar.json"))),
         exporter: Box::new(Exports::new(downloads().unwrap_or_else(|| folder.join("exports")))),
         scripts: Box::new(Rhai),
+        requests: Box::new(JsonRequests::new(folder.join("show.json"))),
         rotation_candles: Box::new(CsvCandles::new(folder.join("rotation"))),
         rotation_journal: Box::new(JsonlRotation::new(folder.join("rotation.jsonl"))),
         rate_candles: Box::new(CsvCandles::new(folder.join("rates"))),
     }
+}
+
+/// Stands where the keychain is, for a program that has no business with keys. Without them nothing is downloaded either.
+struct NoSecrets;
+
+impl Secrets for NoSecrets {
+    fn get(&self, _: Secret) -> Result<Option<String>, PortError> {
+        Err(PortError("nothing is downloaded from here: open it in SignalDesk first, which gets its candles".into()))
+    }
+
+    fn set(&self, _: Secret, _: Option<&str>) -> Result<(), PortError> {
+        Err(PortError("keys are only kept from SignalDesk's Settings".into()))
+    }
+}
+
+/// The same application on the same files, without the keychain. The system asks the user before a program may read it.
+pub fn desk_without_keys(folder: &Path) -> Desk {
+    Desk { secrets: Box::new(NoSecrets), ..desk(folder) }
 }
 
 #[cfg(test)]

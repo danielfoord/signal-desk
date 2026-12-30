@@ -2,6 +2,7 @@
 
 import type { Api } from "./api";
 import { minutesOf } from "./format";
+import { same } from "./merge";
 import type * as T from "./types";
 
 export type Screen = "terminal" | "strategies" | "rotation" | "backtest" | "scorecard" | "settings";
@@ -71,6 +72,14 @@ export class Desk {
   problems = $state<string[]>([]);
   nextRun = $state<string | null>(null);
   busy = $state("");
+  /** Goes up when another program changed the settings, for a screen to work out again what it shows. */
+  outside = $state(0);
+  /** Goes up when the trial was replaced, for the Backtest screen to start over. */
+  opened = $state(0);
+  /** Whether the settings changed while something slow ran. */
+  private missed = false;
+  /** What another program asked to show, until it is shown. */
+  private asked: T.ToShow | null = null;
 
   /** Counts choices of chart, so that a slow answer for an old one is dropped. */
   private choice = 0;
@@ -87,6 +96,7 @@ export class Desk {
       this.problems = [String(e)];
     } finally {
       this.busy = "";
+      if (this.missed) void this.changedOutside().then(() => this.showAsked());
     }
   }
 
@@ -117,18 +127,24 @@ export class Desk {
     const from = `${this.symbol} ${this.timeframe} ${chosen}`;
     const before = this.trial;
     // What was set on the screen is never changed by another choice, so it all goes along but the chart.
-    const listed = before && (before.symbol in GROUPS || this.settings?.instruments.some((i) => i.symbol === before.symbol));
-    if (!before || !listed || before.from !== from) {
+    if (!before || !this.listed(before) || before.from !== from) {
       const { last = 0, terms = {}, edited = {} } = before ?? {};
       this.trial = { from, symbol: this.symbol, timeframe: this.timeframe, last, chosen, terms, edited };
     }
     const trial = this.trial!;
-    if (trial.chosen && trial.chosen !== OWN && !this.strategy(trial.chosen)) {
-      // It was deleted or renamed since.
-      delete trial.edited[trial.chosen];
-      trial.chosen = "";
-    }
+    this.dropGone(trial);
     return trial;
+  }
+
+  private listed({ symbol }: Trial): boolean {
+    return symbol in GROUPS || (this.settings?.instruments.some((i) => i.symbol === symbol) ?? false);
+  }
+
+  /** Its strategy may have been deleted or renamed since. */
+  private dropGone(trial: Trial): void {
+    if (!trial.chosen || trial.chosen === OWN || this.strategy(trial.chosen)) return;
+    delete trial.edited[trial.chosen];
+    trial.chosen = "";
   }
 
   /** The name of the strategy that is tried. For one instrument, what it follows is one too. */
@@ -195,6 +211,55 @@ export class Desk {
       await this.reload();
       this.report(problems);
     });
+  }
+
+  /** Shows what another program changed. What the user has changed and not saved stays. */
+  async changedOutside(): Promise<void> {
+    // A change of the window's own comes by here too, and so does one while Claude answers, which loading would cut off.
+    this.missed = this.busy !== "";
+    if (this.missed || !this.settings) return;
+    try {
+      const was = $state.snapshot(this.settings) as T.Settings;
+      if (same(await this.api.settings(), was)) return;
+      await this.reload();
+      this.renew(was);
+      if (this.trial && this.listed(this.trial)) this.dropGone(this.trial);
+      else if (this.trial) this.opened++;
+      this.outside++;
+    } catch (e) {
+      this.problems = [String(e)];
+    }
+  }
+
+  /** The strategy in the editor gets its new version, unless the user is changing it. */
+  private renew(was: T.Settings): void {
+    const { editing } = this;
+    const [before, now] = [was, this.settings].map((s) => s?.strategies.find((r) => r.name === editing?.saved));
+    if (!editing?.saved || !now || same(before, now)) return;
+    if (same($state.snapshot(editing.rules), before)) this.editing = { rules: structuredClone($state.snapshot(now)) as T.Rules, saved: now.name, notes: "" };
+    else editing.notes = "Another program saved a new version of this strategy. Saving yours replaces it.";
+  }
+
+  /** Opens the backtest that another program asks for. While the window is busy it waits: the program says it again. */
+  async showAsked(): Promise<void> {
+    if (this.busy || !this.settings) return;
+    try {
+      this.asked ??= await this.api.askedToShow();
+      if (!this.asked) return;
+      // The strategy may be as new as the request.
+      await this.changedOutside();
+      if (this.missed || !this.asked) return;
+      const { symbol, timeframe, last, strategy, terms } = this.asked;
+      this.asked = null;
+      const edited = { ...this.trial?.edited };
+      // What it asks for is the strategy as it is saved.
+      delete edited[strategy ?? ""];
+      this.trial = { from: `${this.symbol} ${this.timeframe} ${this.followed(this.symbol)}`, symbol, timeframe, last: last ?? 0, chosen: strategy ?? "", terms, edited };
+      this.screen = "backtest";
+      this.opened++;
+    } catch (e) {
+      this.problems = [String(e)];
+    }
   }
 
   /** Changes the settings and shows what follows from it. */

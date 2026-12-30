@@ -45,6 +45,12 @@ export interface Api {
   openLink(url: string): Promise<void>;
   /** After a scheduled run, with what went wrong in it. */
   onRunFinished(then: (problems: T.Run["problems"]) => void): Promise<() => void>;
+  /** After the settings changed, by the window or by another program. */
+  onSettingsChanged(then: () => void): Promise<() => void>;
+  /** Again and again while a backtest waits that another program asks to show. */
+  onAskedToShow(then: () => void): Promise<() => void>;
+  /** That backtest. It is given once. */
+  askedToShow(): Promise<T.ToShow | null>;
   aboutUpdates(): Promise<T.About>;
   setAutoUpdate(auto: boolean): Promise<void>;
   checkUpdate(asked: boolean): Promise<T.Update | null>;

@@ -24,6 +24,19 @@ The calendar is Forex Factory's public weekly feed. No new position is opened ar
 instrument's currencies; Settings changes which colours and how long. The feed is for your own use; check Forex
 Factory's terms before passing its data on.
 
+## From Claude Code
+
+SignalDesk is an MCP server too, so Claude can write strategies, test them and open a backtest in the window. An open window follows
+along. Once, in a terminal on macOS:
+
+```sh
+claude mcp add --scope user signaldesk -- /Applications/SignalDesk.app/Contents/MacOS/SignalDesk mcp
+```
+
+Elsewhere it is the path of the installed program, followed by `mcp`. It never places an order or makes a signal, can't read your
+keys, and downloads nothing: open a chart in the app first to get its candles. What it changes is saved, and signals go by it:
+[how it fits](docs/domain-model.md#rules).
+
 ## Without the window
 
 `cargo run --manifest-path src-tauri/Cargo.toml -p signaldesk-cli -- --help`

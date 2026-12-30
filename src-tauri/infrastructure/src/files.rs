@@ -4,7 +4,7 @@ use chrono::NaiveDateTime;
 use serde::{Serialize, de::DeserializeOwned};
 use signaldesk_application::{
     PortError,
-    ports::{CalendarStore, CandleStore, Journal, RotationJournal, SentimentStore, SettingsStore},
+    ports::{CalendarStore, CandleStore, Journal, Requests, RotationJournal, SentimentStore, SettingsStore, ToShow},
 };
 use signaldesk_domain::{
     calendar::Calendar,
@@ -62,6 +62,32 @@ impl SettingsStore for TomlSettings {
 
     fn save(&self, settings: &Settings) -> Result<(), PortError> {
         replace(&self.0, &toml::to_string_pretty(settings).map_err(|e| PortError(e.to_string()))?)
+    }
+}
+
+/// What the window is asked to show, in a file that goes once it was read.
+pub struct JsonRequests(PathBuf);
+
+impl JsonRequests {
+    pub fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+}
+
+impl Requests for JsonRequests {
+    fn leave(&self, test: &ToShow) -> Result<(), PortError> {
+        replace(&self.0, &serde_json::to_string(test).map_err(|e| PortError(e.to_string()))?)
+    }
+
+    fn waiting(&self) -> bool {
+        self.0.exists()
+    }
+
+    fn take(&self) -> Result<Option<ToShow>, PortError> {
+        let Some(text) = read(&self.0)? else { return Ok(None) };
+        // First, so that one that can't be read isn't tried again and again.
+        fs::remove_file(&self.0).map_err(|e| PortError(format!("can't remove {}: {e}", self.0.display())))?;
+        serde_json::from_str(&text).map(Some).map_err(|e| PortError(format!("{}: {e}", self.0.display())))
     }
 }
 
@@ -232,7 +258,7 @@ impl SentimentStore for JsonSentiments {
 mod tests {
     use super::*;
     use crate::{Sample, scratch};
-    use signaldesk_application::ports::SampleData;
+    use signaldesk_application::{Terms, ports::SampleData};
     use signaldesk_domain::{signal::Action, strategy::Stance};
 
     fn symbol() -> Symbol {
@@ -251,6 +277,28 @@ mod tests {
         assert!(store.load().unwrap_err().0.contains("history"));
         fs::write(folder.join("settings.toml"), "nonsense = 1").unwrap();
         assert!(store.load().is_err());
+    }
+
+    #[test]
+    fn a_request_is_given_once_and_a_newer_one_replaces_it() {
+        let folder = scratch("requests");
+        let requests = JsonRequests::new(folder.join("show.json"));
+        assert!(!requests.waiting());
+        assert_eq!(requests.take(), Ok(None));
+        let terms = Terms { cost_bps: Some(1.0), ..Terms::default() };
+        let first = ToShow { symbol: symbol(), timeframe: Timeframe::D1, last: Some(250), strategy: Some("Mine".into()), terms };
+        requests.leave(&first).unwrap();
+        // The page takes a term that is there for one that was chosen.
+        assert!(!fs::read_to_string(folder.join("show.json")).unwrap().contains("sizing"));
+        let second = ToShow { last: None, strategy: None, ..first };
+        requests.leave(&second).unwrap();
+        assert!(requests.waiting());
+        assert_eq!(requests.take(), Ok(Some(second)));
+        assert!(!requests.waiting());
+        // One that makes no sense is complained of once.
+        fs::write(folder.join("show.json"), "nonsense").unwrap();
+        assert!(requests.take().is_err());
+        assert_eq!(requests.take(), Ok(None));
     }
 
     #[test]

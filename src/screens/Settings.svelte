@@ -1,11 +1,14 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import type { Desk } from "../lib/desk.svelte";
   import { minutesOf, timeframeName, timeframes } from "../lib/format";
+  import { withChanges } from "../lib/merge";
   import type * as T from "../lib/types";
 
   let { desk }: { desk: Desk } = $props();
   let draft = $state<T.Settings | null>(null);
+  /** What the draft started as. */
+  let base: T.Settings | null = null;
   let have = $state<Map<T.Secret, boolean>>(new Map());
   let typed = $state<Record<T.Secret, string>>({ twelve_data_key: "", webhook_url: "" });
   let saved = $state("");
@@ -36,11 +39,26 @@
 
   onMount(() =>
     void desk.attempt("Loading", async () => {
-      draft = await desk.api.settings();
+      await renew();
       have = new Map(await desk.api.secretsSet());
       signedIn = await desk.api.signedIn();
     }),
   );
+
+  /** Brings the draft up to date. What the user changed in it stays. */
+  async function renew() {
+    const now = await desk.api.settings();
+    draft = base && draft ? withChanges(base, $state.snapshot(draft) as T.Settings, now) : now;
+    base = structuredClone(now);
+  }
+
+  // svelte-ignore state_referenced_locally
+  let seen = desk.outside;
+  $effect(() => {
+    if (desk.outside === seen) return;
+    seen = desk.outside;
+    void untrack(renew).catch((e) => (desk.problems = [String(e)]));
+  });
 
   function toggle(impact: T.Impact, on: boolean) {
     if (!draft) return;
@@ -55,7 +73,11 @@
         if (typed[secret]) await desk.api.setSecret(secret, typed[secret]);
         typed[secret] = "";
       }
-      await desk.api.saveSettings($state.snapshot(draft!));
+      // Another program may have saved a strategy since, which an old copy would undo.
+      await renew();
+      const settings = $state.snapshot(draft!) as T.Settings;
+      await desk.api.saveSettings(settings);
+      base = settings;
       have = new Map(await desk.api.secretsSet());
       await desk.reload();
       saved = "Saved.";

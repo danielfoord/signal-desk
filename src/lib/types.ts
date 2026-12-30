@@ -169,6 +169,17 @@ export interface Terms {
   hold?: number;
 }
 
+/** A backtest that another program asks the window to show. */
+export interface ToShow {
+  symbol: string;
+  timeframe: Timeframe;
+  /** How many of the latest candles. Null is all. */
+  last: number | null;
+  /** By its name. Null is the built-in rule. */
+  strategy: string | null;
+  terms: Terms;
+}
+
 /** How big one position may be, in percent of the account. */
 export interface Size {
   stop: number;
