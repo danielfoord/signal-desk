@@ -5,7 +5,7 @@ use chrono::{NaiveDateTime, Utc};
 use signaldesk_application::{
     Agenda, AppError, BacktestView, ChartView, ChatAnswer, ChatTurn, Desk, Group, RotationUpdate, RotationView, RunReport, ScorecardView,
     Terms, Tested, TogetherView, WatchRow,
-    ports::{Draft, Exported, Secret, SignInStep},
+    ports::{Draft, Exported, Secret, SignInStep, ToShow},
 };
 use signaldesk_domain::{
     code::Fault,
@@ -169,6 +169,12 @@ pub async fn backtest_together(
         d.backtest_together(group, last, tested, &terms)
     };
     work(&state, job).await
+}
+
+/// A backtest that another program asked the window to show. It gives each once.
+#[tauri::command]
+pub async fn asked_to_show(state: State<'_, App>) -> Result<Option<ToShow>, Failure> {
+    work(&state, |d| d.asked_to_show()).await
 }
 
 /// Ready-made strategies to start from.

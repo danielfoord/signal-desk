@@ -41,8 +41,12 @@
 
   onMount(() => {
     void desk.start();
-    const stop = api.onRunFinished((problems) => void desk.runFinished(problems));
-    return () => void stop.then((s) => s());
+    const stops = [
+      api.onRunFinished((problems) => void desk.runFinished(problems)),
+      api.onSettingsChanged(() => void desk.changedOutside()),
+      api.onAskedToShow(() => void desk.showAsked()),
+    ];
+    return () => stops.forEach((stop) => void stop.then((s) => s()));
   });
 </script>
 
@@ -66,7 +70,7 @@
     {:else if desk.screen === "rotation"}
       <Rotation {desk} />
     {:else if desk.screen === "backtest"}
-      <Backtest {desk} />
+      {#key desk.opened}<Backtest {desk} />{/key}
     {:else if desk.screen === "scorecard"}
       <Scorecard {desk} />
     {:else}

@@ -3,7 +3,7 @@
 use crate::{
     AppError, BacktestView, ChartView, Desk, JournalRow, LeftOut, LotView, Mark, MemberView, ScorecardView, TogetherView, WatchRow,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use signaldesk_domain::{
     DomainError,
     backtest::{self, Funds, Member},
@@ -46,26 +46,34 @@ pub enum Group {
 }
 
 /// What one backtest takes in place of the settings, to try something out. Nothing is saved.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Terms {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sizing: Option<Sizing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub funds: Option<Funds>,
     /// The numbers of the built-in rule.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub built_in: Option<Strategy>,
     /// The costs of every instrument in the test.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_bps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub financing_bps: Option<f64>,
     /// Whether every instrument in the test may go short.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub short: Option<bool>,
     /// The smallest lot of every instrument in the test that isn't a share. 0 is any size.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub smallest_lot: Option<f64>,
     /// How many funds the rotation holds at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub hold: Option<usize>,
 }
 
 impl Terms {
-    fn over(&self, mut settings: Settings) -> Result<Settings, DomainError> {
+    pub(crate) fn over(&self, mut settings: Settings) -> Result<Settings, DomainError> {
         settings.sizing = self.sizing.unwrap_or(settings.sizing);
         settings.funds = self.funds.unwrap_or(settings.funds);
         settings.strategy = self.built_in.unwrap_or(settings.strategy);

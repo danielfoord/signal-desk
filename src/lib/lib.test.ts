@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { Desk } from "./desk.svelte";
 import { fakeApi } from "./fake";
 import { gained, money, roughly, span, headline, percent, price, sparkline, utc } from "./format";
+import { same, withChanges } from "./merge";
 import { overlays } from "./overlays";
-import type { ChartView, Signal } from "./types";
+import type { ChartView, Settings, Signal } from "./types";
 
 describe("format", () => {
   it("shows prices and changes", () => {
@@ -108,5 +109,47 @@ describe("desk", () => {
     api.chart = async () => Promise.reject("no candles");
     await desk.show("EUR/USD", "1h");
     expect([desk.chart, desk.problems, desk.busy]).toEqual([null, ["no candles"], ""]);
+  });
+});
+
+describe("settings that two programs change", () => {
+  const load = async (): Promise<Settings> => {
+    const api = fakeApi();
+    return { ...(await api.settings()), strategies: [(await api.presets())[0]!] };
+  };
+  const changed = (settings: Settings, edit: (copy: Settings) => void) => {
+    const copy = structuredClone(settings);
+    edit(copy);
+    return copy;
+  };
+
+  it("keeps what the user changed and takes the rest as it is now", async () => {
+    const base = await load();
+    const mine = changed(base, (s) => { s.sizing.risk_pct = 3; s.instruments[0]!.cost_bps = 1; });
+    const now = changed(base, (s) => {
+      s.sizing.leverage = 4;
+      s.strategies[0]!.stop_pct = 9;
+      s.instruments[0]!.strategy = "New";
+      s.instruments[1]!.cost_bps = 2;
+      s.instruments.push({ ...s.instruments[0]!, symbol: "NEW" });
+    });
+    const wanted = changed(now, (s) => { s.sizing.risk_pct = 3; s.instruments[0]!.cost_bps = 1; });
+    expect(withChanges(base, mine, now)).toEqual(wanted);
+    expect(withChanges(base, base, now)).toEqual(now);
+    expect(withChanges(base, mine, base)).toEqual(mine);
+  });
+
+  it("lets the user remove and add instruments all the same", async () => {
+    const base = await load();
+    const mine = changed(base, (s) => { s.instruments.splice(0, 1, { symbol: "TSLA", class: "stock", cost_bps: 10, financing_bps: 0 }); });
+    const now = changed(base, (s) => { s.timeframe = "1week"; });
+    const merged = withChanges(base, mine, now);
+    expect(merged.instruments).toEqual(mine.instruments);
+    expect(merged.timeframe).toBe("1week");
+  });
+
+  it("compares what is there, not its order", () => {
+    expect(same({ a: 1, b: { c: 2, d: 3 } }, { b: { d: 3, c: 2 }, a: 1 })).toBe(true);
+    expect(same([1, 2], [2, 1])).toBe(false);
   });
 });

@@ -1,11 +1,15 @@
 //! The window around the use cases: commands, the scheduled look and updates. No rules live here.
 
 mod commands;
+mod outside;
 mod schedule;
 mod updates;
 
 use signaldesk_application::Desk;
-use std::sync::{Arc, Mutex};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 use tauri::Manager;
 
 /// What the commands work with.
@@ -14,6 +18,26 @@ pub struct App {
     pub desk: Arc<Desk>,
     /// One analysis at a time, or a signal could be journalled twice.
     pub analysing: Arc<Mutex<()>>,
+}
+
+fn context() -> tauri::Context {
+    tauri::generate_context!()
+}
+
+/// The folder of the window, for a program without one.
+fn folder(identifier: &str) -> Option<PathBuf> {
+    std::env::var_os("SIGNAL_DESK_DATA").map(PathBuf::from).or_else(|| Some(dirs::data_dir()?.join(identifier)))
+}
+
+/// Strategies and backtests for Claude Code, on the window's files.
+pub fn serve() {
+    let done = folder(&context().config().identifier)
+        .ok_or_else(|| "no folder for SignalDesk's files".into())
+        .and_then(|f| signaldesk_mcp::serve(&f));
+    if let Err(e) = done {
+        eprintln!("SignalDesk's MCP server stopped: {e}");
+        std::process::exit(1);
+    }
 }
 
 pub fn run() {
@@ -30,6 +54,7 @@ pub fn run() {
             };
             let state = App { desk: Arc::new(signaldesk_infrastructure::desk(&folder)), analysing: Arc::default() };
             schedule::start(app.handle().clone(), state.clone());
+            outside::start(app.handle().clone(), state.clone());
             app.manage(state);
             Ok(())
         })
@@ -60,12 +85,13 @@ pub fn run() {
             commands::sentiment,
             commands::last_sentiment,
             commands::next_run,
+            commands::asked_to_show,
             updates::about_updates,
             updates::set_auto_update,
             updates::check_update,
             updates::install_update,
         ])
-        .run(tauri::generate_context!());
+        .run(context());
     if let Err(e) = result {
         eprintln!("SignalDesk couldn't start: {e}");
         std::process::exit(1);
