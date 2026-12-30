@@ -1,14 +1,18 @@
 //! One command for each use case. They only turn words from the page into domain types and back.
 
 use crate::App;
+use chrono::{NaiveDateTime, Utc};
 use signaldesk_application::{
-    Agenda, AppError, BacktestView, ChartView, Desk, Group, RunReport, Terms, Tested, TogetherView, WatchRow,
+    Agenda, AppError, BacktestView, ChartView, ChatAnswer, ChatTurn, Desk, Group, RotationUpdate, RotationView, RunReport, ScorecardView,
+    Terms, Tested, TogetherView, WatchRow,
     ports::{Connection, Draft, Exported, Feed, Secret, SignInStep, ToShow},
 };
 use signaldesk_domain::{
     code::Fault,
     market::{Symbol, Timeframe},
     rules::Rules,
+    schedule,
+    sentiment::Sentiment,
     settings::Settings,
     strategy::Strategy,
 };
@@ -131,6 +135,23 @@ pub async fn add_to_metatrader(state: State<'_, App>) -> Result<Feed, Failure> {
 }
 
 #[tauri::command]
+pub async fn ask(
+    state: State<'_, App>,
+    symbol: String,
+    timeframe: Timeframe,
+    history: Vec<ChatTurn>,
+    question: String,
+    on_reply: Channel<String>,
+) -> Result<ChatAnswer, Failure> {
+    let symbol = self::symbol(&symbol)?;
+    work(&state, move |d| {
+        // If the page is gone, so is the reader.
+        d.ask(&symbol, timeframe, &history, &question, &mut |reply| drop(on_reply.send(reply.to_owned())))
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn watchlist(state: State<'_, App>) -> Result<Vec<WatchRow>, Failure> {
     work(&state, |d| d.watchlist()).await
 }
@@ -178,6 +199,12 @@ pub async fn asked_to_show(state: State<'_, App>) -> Result<Option<ToShow>, Fail
     work(&state, |d| d.asked_to_show()).await
 }
 
+/// Ready-made strategies to start from.
+#[tauri::command]
+pub fn presets() -> Vec<Rules> {
+    signaldesk_domain::rules::presets()
+}
+
 /// The same strategy as code. Without `rules` it is the built-in rule, with the numbers from Settings.
 #[tauri::command]
 pub async fn strategy_code(state: State<'_, App>, rules: Option<Rules>, numbers: Option<Strategy>) -> Result<Rules, Failure> {
@@ -208,7 +235,64 @@ pub async fn export_pine(state: State<'_, App>, rules: Rules) -> Result<Exported
 }
 
 #[tauri::command]
+pub async fn rotation(state: State<'_, App>) -> Result<RotationView, Failure> {
+    work(&state, |d| d.rotation()).await
+}
+
+#[derive(serde::Serialize)]
+pub struct Updated {
+    /// Funds whose candles are still behind.
+    left: Vec<Symbol>,
+    downloaded: usize,
+    problems: Vec<Problem>,
+}
+
+/// Downloads what the rotation lacks. Also used by the schedule.
+pub(crate) fn rotate(app: &App) -> Result<RotationUpdate, AppError> {
+    let _one = app.analysing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    app.desk.update_rotation()
+}
+
+#[tauri::command]
+pub async fn update_rotation(state: State<'_, App>) -> Result<Updated, Failure> {
+    let app = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let update = rotate(&app).map_err(|e| e.to_string())?;
+        Ok(Updated { left: update.left, downloaded: update.downloaded, problems: problems(update.problems).collect() })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn scorecard(state: State<'_, App>, horizon: usize) -> Result<ScorecardView, Failure> {
+    work(&state, move |d| d.scorecard(horizon)).await
+}
+
+#[tauri::command]
 pub async fn agenda(state: State<'_, App>, symbol: String) -> Result<Agenda, Failure> {
     let symbol = self::symbol(&symbol)?;
     work(&state, move |d| d.agenda(&symbol)).await
+}
+
+#[tauri::command]
+pub async fn sentiment(state: State<'_, App>, symbol: String, again: bool) -> Result<Sentiment, Failure> {
+    let symbol = self::symbol(&symbol)?;
+    work(&state, move |d| d.sentiment(&symbol, again)).await
+}
+
+#[tauri::command]
+pub async fn last_sentiment(state: State<'_, App>, symbol: String) -> Result<Option<Sentiment>, Failure> {
+    let symbol = self::symbol(&symbol)?;
+    work(&state, move |d| d.last_sentiment(&symbol)).await
+}
+
+/// When the next scheduled look is due, if scheduled looks are on.
+#[tauri::command]
+pub async fn next_run(state: State<'_, App>) -> Result<Option<NaiveDateTime>, Failure> {
+    work(&state, |d| {
+        let settings = d.settings()?;
+        Ok(settings.auto_run.then(|| schedule::next_run(settings.timeframe, Utc::now().naive_utc())))
+    })
+    .await
 }

@@ -6,6 +6,7 @@ use crate::{
     calendar::NewsGuard,
     lots::Lots,
     market::{AssetClass, Costs, Instrument, Symbol, Timeframe},
+    rotation::Rotation,
     rules::Rules,
     sizing::Sizing,
     strategy::{Plan, Strategy},
@@ -16,7 +17,7 @@ use std::collections::HashSet;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
-    /// The Claude model that reviews signals and writes strategies.
+    /// The Claude model that reviews signals and draws.
     pub model: String,
     pub timeframe: Timeframe,
     /// How many candles to get, which older versions asked. It is read and forgotten: MetaTrader gives all it has.
@@ -30,20 +31,18 @@ pub struct Settings {
     pub sample_data: bool,
     /// Blackouts around scheduled news.
     pub news_guard: NewsGuard,
+    /// Let Claude read the news before it reviews a new position.
+    pub news_in_review: bool,
     /// The numbers of the built-in rule.
     pub strategy: Strategy,
     /// How big a position may be.
     pub sizing: Sizing,
     /// The money a backtest is made with.
     pub funds: Funds,
+    pub rotation: Rotation,
     /// The user's own.
     pub strategies: Vec<Rules>,
     pub instruments: Vec<Instrument>,
-    /// What older versions had. It is read and forgotten, so that their files still open.
-    #[serde(skip_serializing)]
-    pub rotation: IgnoredAny,
-    #[serde(skip_serializing)]
-    pub news_in_review: IgnoredAny,
 }
 
 impl Default for Settings {
@@ -64,9 +63,11 @@ impl Default for Settings {
             notify: true,
             sample_data: false,
             news_guard: NewsGuard::default(),
+            news_in_review: true,
             strategy: Strategy::default(),
             sizing: Sizing::default(),
             funds: Funds::default(),
+            rotation: Rotation::default(),
             strategies: Vec::new(),
             instruments: vec![
                 instrument("AAPL", AssetClass::Stock, 10.0, 0.0),
@@ -74,8 +75,6 @@ impl Default for Settings {
                 instrument("EUR/USD", AssetClass::Forex, 1.5, 0.8),
                 instrument("XAU/USD", AssetClass::Commodity, 3.0, 1.5),
             ],
-            rotation: IgnoredAny,
-            news_in_review: IgnoredAny,
         }
     }
 }
@@ -86,6 +85,7 @@ impl Settings {
         self.strategy.validate()?;
         self.sizing.validate()?;
         self.funds.validate()?;
+        self.rotation.validate()?;
         if self.model.trim().is_empty() {
             return fail("name a Claude model");
         }

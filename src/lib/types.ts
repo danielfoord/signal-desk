@@ -6,6 +6,7 @@ export type Action = "BUY" | "SELL" | "HOLD";
 export type Stance = "long" | "flat" | "short";
 export type Level = "low" | "medium" | "high";
 export type Impact = "high" | "medium" | "low" | "holiday";
+export type Mood = "bullish" | "neutral" | "bearish";
 export type Secret = "webhook_url";
 
 export interface Instrument {
@@ -78,6 +79,61 @@ export interface Exported {
   notes: string;
 }
 
+export interface RotationSettings {
+  on: boolean;
+  hold: number;
+  cost_bps: number;
+  /** The first is also what it is compared with. */
+  symbols: string[];
+}
+
+/** One month of the rotation as it went, after costs. */
+export interface Month {
+  month: string;
+  held: string[];
+  shares: number;
+  return_pct: number;
+}
+
+/** How the rotation went, against holding its first fund. */
+export interface Track {
+  from: string | null;
+  total_pct: number;
+  yearly_pct: number;
+  worst_drop_pct: number;
+  hold_total_pct: number;
+  hold_yearly_pct: number;
+  hold_worst_drop_pct: number;
+  months: Month[];
+  curve: Backtest["curve"];
+}
+
+export interface Rotation {
+  settings: RotationSettings;
+  sample: boolean;
+  month: string;
+  /** Null while candles from before the month are missing. */
+  held: string[] | null;
+  shares: number;
+  recorded: string | null;
+  changes: { symbol: string; move: "buy" | "keep" | "sell" }[];
+  ranks: { symbol: string; score_pct: number | null; rising: boolean; held: boolean }[];
+  /** What it would hold if a month began now. */
+  ahead: string[];
+  last_candle: string | null;
+  /** Funds with candles missing. */
+  behind: string[];
+  backtest: Track;
+  /** What came of the record. */
+  result: Track;
+}
+
+export interface RotationUpdate {
+  left: string[];
+  downloaded: number;
+  problems: Run["problems"];
+}
+
 /** The user's limits on size, in percent of the account. */
 export interface Sizing {
   risk_pct: number;
@@ -109,6 +165,8 @@ export interface Terms {
   short?: boolean;
   /** The smallest lot of all of them but shares. 0 is any size. */
   smallest_lot?: number;
+  /** How many funds the rotation holds at once. */
+  hold?: number;
 }
 
 /** A backtest that another program asks the window to show. */
@@ -136,9 +194,11 @@ export interface Settings {
   notify: boolean;
   sample_data: boolean;
   news_guard: { enabled: boolean; minutes_before: number; minutes_after: number; impacts: Impact[] };
+  news_in_review: boolean;
   strategy: { fast: number; slow: number; rsi_period: number; rsi_max_long: number; rsi_min_short: number };
   sizing: Sizing;
   funds: Funds;
+  rotation: RotationSettings;
   strategies: Rules[];
   instruments: Instrument[];
 }
@@ -299,8 +359,9 @@ export interface Balance {
   hold: number;
 }
 
-/** Which instruments share the account: the watchlist's, on candles of this length. */
-export type Group = { watchlist: Timeframe };
+/** Which instruments share the account: the watchlist's on candles of this length, all of the rotation's funds on daily ones, or
+ * the funds that the rotation held each month, with no strategy. */
+export type Group = { watchlist: Timeframe } | "funds" | "rotation";
 
 /** One of several instruments in the same account. */
 export interface Member {
@@ -323,6 +384,8 @@ export interface Together extends Omit<Backtest, "strategy" | "caveat"> {
   left_out: { symbol: string; why: string }[];
   /** How much of the account was in positions, on average. */
   in_use_pct: number;
+  /** What the rotation held each month. Empty for a strategy. */
+  months: Month[];
 }
 
 export interface Mark {
@@ -366,13 +429,54 @@ export interface WatchRow {
   vetoed: boolean;
 }
 
+export type Drawing = { label: string } & (
+  | { kind: "level"; price: number }
+  | { kind: "zone"; low: number; high: number }
+  | { kind: "trendline"; from: string; from_price: number; to: string; to_price: number }
+  | { kind: "marker"; at: string; price: number }
+);
+
+export interface ChatTurn {
+  question: string;
+  reply: string;
+}
+
+export interface ChatAnswer {
+  reply: string;
+  drawings: Drawing[];
+  left_out: string[];
+}
+
+export interface Window {
+  from: string;
+  to: string;
+  blocks: boolean;
+  event: { title: string; currency: string; impact: Impact; time: string };
+}
+
 export interface Agenda {
+  windows: Window[];
   blackout: { reason: string; until: string | null } | null;
+}
+
+export interface Sentiment {
+  symbol: string;
+  at: string;
+  mood: Mood;
+  confidence: Level;
+  summary: string;
+  drivers: { headline: string; url: string; leaning: Mood }[];
 }
 
 export interface Run {
   report: unknown[];
   problems: { about: string; message: string }[];
+}
+
+export interface Scorecard {
+  card: { horizon: number; agreed: { count: number; mean_pct: number }; disagreed: { count: number; mean_pct: number } };
+  conclusive: boolean;
+  rows: { signal: Signal; after_pct: number | null }[];
 }
 
 export interface About {
@@ -401,5 +505,4 @@ export interface Connection {
   command: string;
 }
 
-/** How far a sign-in is. The tool is only downloaded the first time; the number is in percent, if the size is known. */
 export type SignInStep = "in_browser" | { downloading: number | null };

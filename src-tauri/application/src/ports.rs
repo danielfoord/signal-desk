@@ -1,15 +1,18 @@
 //! What the use cases need from outside. `infrastructure` brings the real ones, the tests bring fakes.
 
-use crate::{PortError, Terms};
+use crate::{ChatTurn, PortError, Terms};
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 use signaldesk_domain::{
     backtest::Stats,
     calendar::{Calendar, Event},
     code::{Fault, Run},
+    drawing::Shape,
     market::{Candle, Instrument, Series, Symbol, Timeframe},
     review::Review,
+    rotation::Entry,
     rules::Rules,
+    sentiment::Sentiment,
     session::Session,
     settings::Settings,
     signal::Signal,
@@ -51,6 +54,12 @@ pub trait CandleStore: Send + Sync {
 pub trait Journal: Send + Sync {
     fn read(&self) -> Result<Vec<Signal>, PortError>;
     fn append(&self, signal: &Signal) -> Result<(), PortError>;
+}
+
+/// The record of the monthly rotation, oldest first. It is only added to.
+pub trait RotationJournal: Send + Sync {
+    fn read(&self) -> Result<Vec<Entry>, PortError>;
+    fn append(&self, entry: &Entry) -> Result<(), PortError>;
 }
 
 pub trait Secrets: Send + Sync {
@@ -160,10 +169,39 @@ pub struct Snapshot {
     pub last_candles: Vec<Candle>,
     /// Of the whole account. None if a position had no stop to size it by.
     pub backtest_recent: Option<Stats>,
+    /// How the news leans, if it was read.
+    pub news: Option<Sentiment>,
+    /// Scheduled news under way right now, during which nothing new should be opened.
+    pub blackout: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawingRequest {
+    pub label: String,
+    pub shape: Shape,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answer {
+    pub reply: String,
+    pub drawings: Vec<DrawingRequest>,
 }
 
 pub trait Claude: Send + Sync {
     fn review(&self, credential: &Credential, model: &str, snapshot: &Snapshot) -> Result<Review, PortError>;
+    /// Searches public and trading news and says how it leans. Links must be ones the search returned.
+    fn sentiment(&self, credential: &Credential, model: &str, instrument: &Instrument, now: NaiveDateTime) -> Result<Sentiment, PortError>;
+    /// A question about the chart. `history` is what was said before, oldest first. `on_reply` gets the reply so far
+    /// each time there is more of it.
+    fn ask(
+        &self,
+        credential: &Credential,
+        model: &str,
+        chart: &Snapshot,
+        history: &[ChatTurn],
+        question: &str,
+        on_reply: &mut dyn FnMut(&str),
+    ) -> Result<Answer, PortError>;
     /// Turns a description into conditions, or into code where they can't say it. `current` is the strategy to change, if it
     /// isn't a new one. `wrong` is an earlier try and what was wrong with it. The rules may not be valid.
     fn draft(
@@ -251,6 +289,12 @@ pub trait SampleData: Send + Sync {
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> NaiveDateTime;
+}
+
+pub trait SentimentStore: Send + Sync {
+    /// The last reading for a symbol.
+    fn load(&self, symbol: &Symbol) -> Result<Option<Sentiment>, PortError>;
+    fn save(&self, sentiment: &Sentiment) -> Result<(), PortError>;
 }
 
 pub trait CalendarFeed: Send + Sync {

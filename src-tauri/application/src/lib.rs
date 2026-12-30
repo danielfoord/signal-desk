@@ -2,12 +2,14 @@
 //! outside the program is reached through the traits in [`ports`].
 
 mod analyse;
+mod chat;
 mod error;
 mod news;
 mod outside;
 pub mod ports;
 mod rates;
 mod reports;
+mod rotation;
 mod setup;
 mod strategies;
 mod views;
@@ -16,14 +18,16 @@ mod views;
 mod fakes;
 
 pub use analyse::{Outcome, RunReport, describe};
+pub use chat::{ChatAnswer, ChatTurn};
 pub use error::{AppError, PortError};
 pub use news::{Agenda, Blackout};
 pub use reports::{Group, Terms, Tested};
-pub use views::{BacktestView, ChartView, LeftOut, LotView, Mark, MemberView, TogetherView, WatchRow};
+pub use rotation::{Change, RotationUpdate, RotationView, describe_rotation};
+pub use views::{BacktestView, ChartView, JournalRow, LeftOut, LotView, Mark, MemberView, ScorecardView, TogetherView, WatchRow};
 
 use ports::{
-    Account, CalendarFeed, CalendarStore, CandleStore, Claude, Clock, Exporter, Journal, MarketData, Requests, SampleData, Scripts,
-    Secrets, SettingsStore, Tools, Webhook,
+    Account, CalendarFeed, CalendarStore, CandleStore, Claude, Clock, Exporter, Journal, MarketData, Requests, RotationJournal, SampleData,
+    Scripts, Secrets, SentimentStore, SettingsStore, Tools, Webhook,
 };
 
 /// Everything the use cases work with.
@@ -38,12 +42,16 @@ pub struct Desk {
     pub webhook: Box<dyn Webhook>,
     pub sample: Box<dyn SampleData>,
     pub clock: Box<dyn Clock>,
+    pub sentiments: Box<dyn SentimentStore>,
     pub calendar_feed: Box<dyn CalendarFeed>,
     pub calendar_store: Box<dyn CalendarStore>,
     pub exporter: Box<dyn Exporter>,
     pub scripts: Box<dyn Scripts>,
     pub requests: Box<dyn Requests>,
     pub tools: Box<dyn Tools>,
-    /// Daily candles of the pound in other currencies. They go back further than the watchlist's, so they are kept apart.
+    /// Daily candles of the rotation's funds. They go back further than the watchlist's, so they are kept apart.
+    pub rotation_candles: Box<dyn CandleStore>,
+    pub rotation_journal: Box<dyn RotationJournal>,
+    /// Daily candles of the pound in other currencies.
     pub rate_candles: Box<dyn CandleStore>,
 }

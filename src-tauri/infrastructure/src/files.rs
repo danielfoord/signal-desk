@@ -1,19 +1,23 @@
 //! Settings in TOML, candles in CSV, the journal one JSON line per signal.
 
 use chrono::NaiveDateTime;
+use serde::{Serialize, de::DeserializeOwned};
 use signaldesk_application::{
     PortError,
-    ports::{CalendarStore, CandleStore, Journal, Requests, SettingsStore, ToShow},
+    ports::{CalendarStore, CandleStore, Journal, Requests, RotationJournal, SentimentStore, SettingsStore, ToShow},
 };
 use signaldesk_domain::{
     calendar::Calendar,
     market::{Candle, Series, Symbol, Timeframe},
+    rotation::Entry,
+    sentiment::Sentiment,
     settings::Settings,
     signal::Signal,
 };
 use std::{
     fs,
     io::{ErrorKind, Write},
+    marker::PhantomData,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -94,17 +98,25 @@ pub struct CsvCandles {
     folder: PathBuf,
     /// Where an older version kept candles from another source.
     older: Option<PathBuf>,
+    /// Whether the first newer candles get the older ones from before them.
+    joined: bool,
 }
 
 impl CsvCandles {
     pub fn new(folder: PathBuf) -> Self {
-        Self { folder, older: None }
+        Self { folder, older: None, joined: false }
     }
 
     /// Reads what an older version stored for as long as there is nothing newer. The first newer ones get those from before them
     /// if both open at the same times. Nothing is ever written there.
     pub fn or(self, older: PathBuf) -> Self {
-        Self { older: Some(older), ..self }
+        Self { older: Some(older), joined: true, ..self }
+    }
+
+    /// The same for prices that count dividends where the newer ones don't: side by side in one series they would make a jump that
+    /// never was, so the newer ones start on their own.
+    pub fn or_apart(self, older: PathBuf) -> Self {
+        Self { older: Some(older), joined: false, ..self }
     }
 
     fn name(symbol: &Symbol, timeframe: Timeframe) -> String {
@@ -153,8 +165,8 @@ impl CandleStore for CsvCandles {
         let all = match (candles(&path)?, &self.older) {
             (Some(stored), _) => series.with_older(stored),
             // What the older version left may be damaged. That must not stand in the way of new ones.
-            (None, Some(older)) => series.continuing(candles(&older.join(&name)).ok().flatten().unwrap_or_default()),
-            (None, None) => series,
+            (None, Some(older)) if self.joined => series.continuing(candles(&older.join(&name)).ok().flatten().unwrap_or_default()),
+            (None, _) => series,
         };
         let mut text = String::from("time,open,high,low,close,volume\n");
         for c in all.candles() {
@@ -164,21 +176,20 @@ impl CandleStore for CsvCandles {
     }
 }
 
-/// One signal a line, only ever added to.
-pub struct JsonlJournal {
+/// One JSON value a line, only ever added to.
+struct Lines<T> {
     path: PathBuf,
     /// The window and the scheduler may both want to write.
     lock: Mutex<()>,
+    of: PhantomData<fn() -> T>,
 }
 
-impl JsonlJournal {
-    pub fn new(path: PathBuf) -> Self {
-        Self { path, lock: Mutex::new(()) }
+impl<T: Serialize + DeserializeOwned> Lines<T> {
+    fn new(path: PathBuf) -> Self {
+        Self { path, lock: Mutex::new(()), of: PhantomData }
     }
-}
 
-impl Journal for JsonlJournal {
-    fn read(&self) -> Result<Vec<Signal>, PortError> {
+    fn read(&self) -> Result<Vec<T>, PortError> {
         let Some(text) = read(&self.path)? else { return Ok(Vec::new()) };
         text.lines()
             .enumerate()
@@ -187,9 +198,9 @@ impl Journal for JsonlJournal {
             .collect()
     }
 
-    fn append(&self, signal: &Signal) -> Result<(), PortError> {
+    fn append(&self, value: &T) -> Result<(), PortError> {
         let _held = self.lock.lock().map_err(|e| PortError(e.to_string()))?;
-        let line = serde_json::to_string(signal).map_err(|e| PortError(e.to_string()))?;
+        let line = serde_json::to_string(value).map_err(|e| PortError(e.to_string()))?;
         let write = || {
             if let Some(folder) = self.path.parent() {
                 fs::create_dir_all(folder)?;
@@ -198,6 +209,48 @@ impl Journal for JsonlJournal {
         };
         write().map_err(|e: std::io::Error| PortError(format!("can't write {}: {e}", self.path.display())))
     }
+}
+
+pub struct JsonlJournal(Lines<Signal>);
+
+impl JsonlJournal {
+    pub fn new(path: PathBuf) -> Self {
+        Self(Lines::new(path))
+    }
+}
+
+impl Journal for JsonlJournal {
+    fn read(&self) -> Result<Vec<Signal>, PortError> {
+        self.0.read()
+    }
+    fn append(&self, signal: &Signal) -> Result<(), PortError> {
+        self.0.append(signal)
+    }
+}
+
+pub struct JsonlRotation(Lines<Entry>);
+
+impl JsonlRotation {
+    pub fn new(path: PathBuf) -> Self {
+        Self(Lines::new(path))
+    }
+}
+
+impl RotationJournal for JsonlRotation {
+    fn read(&self) -> Result<Vec<Entry>, PortError> {
+        self.0.read()
+    }
+    fn append(&self, entry: &Entry) -> Result<(), PortError> {
+        self.0.append(entry)
+    }
+}
+
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, PortError> {
+    read(path)?.map(|text| serde_json::from_str(&text).map_err(|e| PortError(format!("{}: {e}", path.display())))).transpose()
+}
+
+fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), PortError> {
+    replace(path, &serde_json::to_string(value).map_err(|e| PortError(e.to_string()))?)
 }
 
 pub struct JsonCalendar(PathBuf);
@@ -210,11 +263,32 @@ impl JsonCalendar {
 
 impl CalendarStore for JsonCalendar {
     fn load(&self) -> Result<Option<Calendar>, PortError> {
-        let Some(text) = read(&self.0)? else { return Ok(None) };
-        serde_json::from_str(&text).map(Some).map_err(|e| PortError(format!("{}: {e}", self.0.display())))
+        read_json(&self.0)
     }
     fn save(&self, calendar: &Calendar) -> Result<(), PortError> {
-        replace(&self.0, &serde_json::to_string(calendar).map_err(|e| PortError(e.to_string()))?)
+        write_json(&self.0, calendar)
+    }
+}
+
+/// One file for each symbol's last reading.
+pub struct JsonSentiments(PathBuf);
+
+impl JsonSentiments {
+    pub fn new(folder: PathBuf) -> Self {
+        Self(folder)
+    }
+
+    fn path(&self, symbol: &Symbol) -> PathBuf {
+        self.0.join(format!("{}.json", symbol.as_str().replace('/', "-")))
+    }
+}
+
+impl SentimentStore for JsonSentiments {
+    fn load(&self, symbol: &Symbol) -> Result<Option<Sentiment>, PortError> {
+        read_json(&self.path(symbol))
+    }
+    fn save(&self, sentiment: &Sentiment) -> Result<(), PortError> {
+        write_json(&self.path(&sentiment.symbol), sentiment)
     }
 }
 
@@ -285,21 +359,26 @@ mod tests {
     }
 
     #[test]
-    fn settings_of_version_0_2_0_still_open_and_keep_the_rest() {
-        let file = scratch("rotation-settings").join("settings.toml");
+    fn settings_of_versions_0_2_0_and_0_3_0_still_open() {
+        let file = scratch("older-settings").join("settings.toml");
         let store = TomlSettings::new(file.clone());
         let mut settings = Settings { auto_run: true, strategies: signaldesk_domain::rules::presets(), ..Settings::default() };
         settings.sizing.leverage = 10.0;
         settings.instruments[3].strategy = Some(settings.strategies[0].name.clone());
         store.save(&settings).unwrap();
         let now = fs::read_to_string(&file).unwrap();
-        let (single, tables) = now.split_once("\n[").unwrap();
-        // As version 0.2.0 wrote it.
-        let rotation = "[rotation]\non = true\nhold = 3\ncost_bps = 10.0\nsymbols = [\"SPY\", \"QQQ\"]\n";
-        fs::write(&file, format!("{single}\nhistory = 3000\nnews_in_review = true\n\n{rotation}\n[{tables}")).unwrap();
+        // 0.2.0 had one line more.
+        fs::write(&file, format!("history = 3000\n{now}")).unwrap();
         assert_eq!(store.load().unwrap(), settings);
         store.save(&settings).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), now);
+        // 0.3.0 left out the rotation and whether the news is read. They come back as they were at first.
+        let (before, after) = now.split_once("[rotation]").unwrap();
+        let rest = &after[after.find("\n[").unwrap()..];
+        let less = format!("{before}{rest}").replace("news_in_review = true\n", "");
+        assert!(!less.contains("rotation") && !less.contains("news_in_review"));
+        fs::write(&file, less).unwrap();
+        assert_eq!(store.load().unwrap(), settings);
     }
 
     #[test]
@@ -333,13 +412,25 @@ mod tests {
     }
 
     #[test]
-    fn the_calendar_comes_back() {
+    fn the_calendar_and_readings_come_back() {
         let folder = scratch("news");
         let calendars = JsonCalendar::new(folder.join("calendar.json"));
+        let readings = JsonSentiments::new(folder.join("sentiment"));
         assert_eq!(calendars.load().unwrap(), None);
+        assert_eq!(readings.load(&symbol()).unwrap(), None);
         let calendar = Calendar { fetched_at: NaiveDateTime::default(), events: vec![] };
         calendars.save(&calendar).unwrap();
         assert_eq!(calendars.load().unwrap(), Some(calendar));
+        let reading = Sentiment {
+            symbol: symbol(),
+            at: NaiveDateTime::default(),
+            mood: signaldesk_domain::sentiment::Mood::Bearish,
+            confidence: signaldesk_domain::review::Confidence::High,
+            summary: "s".into(),
+            drivers: vec![],
+        };
+        readings.save(&reading).unwrap();
+        assert_eq!(readings.load(&symbol()).unwrap(), Some(reading));
         fs::write(folder.join("calendar.json"), "{").unwrap();
         assert!(calendars.load().is_err());
     }
@@ -353,6 +444,25 @@ mod tests {
         let series = Sample.series(&symbol(), Timeframe::M15, 50, now);
         store.add(&symbol(), Timeframe::M15, series.clone()).unwrap();
         assert_eq!(store.load(&symbol(), Timeframe::M15).unwrap(), series);
+    }
+
+    #[test]
+    fn older_candles_with_dividends_are_read_until_there_are_newer_ones_and_never_joined_or_changed() {
+        let folder = scratch("apart");
+        let (symbol, day) = (Symbol::new("SPY").unwrap(), Timeframe::D1);
+        let candle = |days: i64, close: f64| {
+            Candle::new(NaiveDateTime::default() + chrono::TimeDelta::days(days), close, close, close, close).unwrap()
+        };
+        let before = Series::new((0..10).map(|d| candle(d, 80.0)).collect());
+        CsvCandles::new(folder.join("old")).add(&symbol, day, before.clone()).unwrap();
+        let store = CsvCandles::new(folder.join("new")).or_apart(folder.join("old"));
+        assert_eq!(store.load(&symbol, day).unwrap(), before);
+        let first = Series::new((5..12).map(|d| candle(d, 100.0)).collect());
+        store.add(&symbol, day, first.clone()).unwrap();
+        assert_eq!(store.load(&symbol, day).unwrap(), first);
+        store.add(&symbol, day, Series::new((10..15).map(|d| candle(d, 100.0)).collect())).unwrap();
+        assert_eq!(store.load(&symbol, day).unwrap(), Series::new((5..15).map(|d| candle(d, 100.0)).collect()));
+        assert_eq!(CsvCandles::new(folder.join("old")).load(&symbol, day).unwrap(), before);
     }
 
     #[test]
@@ -438,5 +548,16 @@ mod tests {
         assert!(TomlSettings::new(folder.join("a-folder")).load().is_err());
         fs::write(folder.join("a-file"), "").unwrap();
         assert!(TomlSettings::new(folder.join("a-file/settings.toml")).save(&Settings::default()).is_err());
+    }
+
+    #[test]
+    fn the_rotations_record_is_added_to() {
+        let journal = JsonlRotation::new(scratch("rotation").join("rotation.jsonl"));
+        assert_eq!(journal.read().unwrap(), []);
+        let month = |m| chrono::NaiveDate::from_ymd_opt(2026, m, 1).unwrap();
+        let entry = |m| Entry { month: month(m), at: month(m).into(), shares: 3, held: vec![Symbol::new("SPY").unwrap()] };
+        journal.append(&entry(1)).unwrap();
+        journal.append(&entry(2)).unwrap();
+        assert_eq!(journal.read().unwrap(), [entry(1), entry(2)]);
     }
 }

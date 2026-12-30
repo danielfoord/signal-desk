@@ -10,7 +10,7 @@ use signaldesk_application::{AppError, Desk, Tested, ports::ToShow};
 use signaldesk_domain::{
     code::Fault,
     market::{Symbol, Timeframe},
-    rules::Rules,
+    rules::{self, Rules},
     session::Session,
 };
 use std::{path::Path, sync::Arc};
@@ -145,6 +145,7 @@ impl Tools {
                 "cost_bps": i.costs.cost_bps, "financing_bps": i.costs.financing_bps, "can_short": i.can_short(),
             })).collect::<Vec<_>>(),
             "strategies": s.strategies.iter().map(|r| json!({ "name": r.name, "written_as": kind(r) })).collect::<Vec<_>>(),
+            "ready_made": rules::presets().into_iter().map(|r| r.name).filter(|n| !s.strategies.iter().any(|r| r.name == *n)).collect::<Vec<_>>(),
         }))
     }
 

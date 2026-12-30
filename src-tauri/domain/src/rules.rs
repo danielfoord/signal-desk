@@ -566,7 +566,7 @@ impl Rules {
     }
 }
 
-/// Some of every kind, for the tests of each layer. The app doesn't offer them.
+/// Strategies to start from.
 pub fn presets() -> Vec<Rules> {
     use Comparison::{Above, Below, CrossesAbove, CrossesBelow};
     use Operand::*;
@@ -968,7 +968,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ones_for_tests_make_sense() {
+    fn the_ready_made_ones_make_sense() {
         assert_eq!(presets().len(), 10);
         assert!(presets().iter().all(|p| p.validate().is_ok()));
     }

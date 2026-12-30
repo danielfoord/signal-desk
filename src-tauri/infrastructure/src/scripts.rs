@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Steps for one candle. A long strategy takes a few hundred.
+/// Steps for one candle. The longest ready-made strategy takes a few hundred.
 const MOST_STEPS: u64 = 200_000;
 /// For all candles together.
 const LONGEST: Duration = Duration::from_secs(10);
@@ -510,7 +510,7 @@ mod tests {
     }
 
     #[test]
-    fn the_code_of_every_kind_of_strategy_decides_as_the_strategy_does() {
+    fn the_code_of_every_ready_made_strategy_decides_as_the_strategy_does() {
         for rules in presets() {
             let opened: usize = ["AAPL", "EUR/USD", "XAU/USD"].map(|s| same(&rules, s, Timeframe::M15)).iter().sum();
             assert!(opened > 5, "{} opened {opened}", rules.name);

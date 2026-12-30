@@ -1,8 +1,8 @@
 //! The same use cases as the window, from a terminal. Alerts only.
 
 use clap::{Parser, Subcommand};
-use signaldesk_application::{AppError, Desk, Group, Terms, Tested, describe, ports::SignInStep};
-use signaldesk_domain::backtest::Report;
+use signaldesk_application::{AppError, Desk, Group, Terms, Tested, describe, describe_rotation, ports::SignInStep};
+use signaldesk_domain::{backtest::Report, market::Symbol, rotation::Entry};
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
@@ -25,11 +25,24 @@ enum Command {
         #[arg(long)]
         no_claude: bool,
     },
+    /// What recent news says about an instrument (needs a sign-in).
+    News { symbol: String },
     /// Backtest every instrument with the strategy it follows.
     Backtest {
         /// In one account that they share, not each in its own.
         #[arg(long)]
         together: bool,
+    },
+    /// What the monthly rotation holds, and what it did. Gets what is missing from MetaTrader.
+    Rotation {
+        /// Use the candles that are there.
+        #[arg(long)]
+        offline: bool,
+    },
+    /// Compare signals Claude agreed with and those it didn't.
+    Score {
+        #[arg(long, default_value_t = 10)]
+        horizon: usize,
     },
 }
 
@@ -81,6 +94,19 @@ fn run(desk: &Desk, command: Command) -> Result<ExitCode, AppError> {
                 println!("{}{known}{waiting}\n", describe(&outcome.signal));
             }
             Ok(report(&done.problems))
+        }
+        Command::News { symbol } => {
+            let symbol = Symbol::new(symbol)?;
+            let agenda = desk.agenda(&symbol)?;
+            if let Some(blackout) = agenda.blackout {
+                println!("No new positions now: {}", blackout.reason);
+            }
+            let read = desk.sentiment(&symbol, false)?;
+            println!("{symbol}: {:?}, {:?} confidence\n{}", read.mood, read.confidence, read.summary);
+            for d in read.drivers {
+                println!("- {:?}: {} <{}>", d.leaning, d.headline, d.url);
+            }
+            Ok(ExitCode::SUCCESS)
         }
         Command::Backtest { together: true } => {
             let view = desk.backtest_together(Group::Watchlist(desk.settings()?.timeframe), None, Tested::Followed, &Terms::default())?;
@@ -141,6 +167,40 @@ fn run(desk: &Desk, command: Command) -> Result<ExitCode, AppError> {
             }
             reports.iter().for_each(too_small);
             Ok(report(&problems))
+        }
+        Command::Rotation { offline } => {
+            let problems = if offline { Vec::new() } else { desk.update_rotation()?.problems };
+            let view = desk.rotation()?;
+            for r in &view.ranks {
+                let score = r.score_pct.map_or("–".into(), |s| format!("{s:.1}%"));
+                println!("{:<6} {score:>7} {}", r.symbol.to_string(), if r.held { "held" } else { "" });
+            }
+            match &view.held {
+                Some(held) => println!(
+                    "{}",
+                    describe_rotation(&Entry { month: view.month, at: Default::default(), shares: view.shares, held: held.clone() })
+                ),
+                None => println!("Candles from before {} are missing.", view.month),
+            }
+            for (name, track) in [("Backtest", &view.backtest), ("On record", &view.result)] {
+                if let Some(from) = track.from {
+                    println!(
+                        "{name} from {from}: {:.1}% a year, worst drop {:.1}%. Holding {}: {:.1}% a year, worst drop {:.1}%",
+                        track.yearly_pct, track.worst_drop_pct, view.settings.symbols[0], track.hold_yearly_pct, track.hold_worst_drop_pct
+                    );
+                }
+            }
+            Ok(report(&problems))
+        }
+        Command::Score { horizon } => {
+            let view = desk.scorecard(horizon)?;
+            for (label, group) in [("agreed", &view.card.agreed), ("disagreed", &view.card.disagreed)] {
+                println!("Claude {label}: {} signals, mean {}-candle return {:.2}%", group.count, view.card.horizon, group.mean_pct);
+            }
+            if !view.conclusive {
+                println!("Too few signals to draw a conclusion.");
+            }
+            Ok(ExitCode::SUCCESS)
         }
     }
 }

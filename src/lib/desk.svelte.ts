@@ -5,7 +5,17 @@ import { minutesOf } from "./format";
 import { same } from "./merge";
 import type * as T from "./types";
 
-export type Screen = "chart" | "backtest" | "strategies" | "settings";
+export type Screen = "terminal" | "strategies" | "rotation" | "backtest" | "scorecard" | "settings";
+export type Tab = "signal" | "news" | "chat";
+export interface Turn extends T.ChatTurn {
+  /** What the answer added to the chart. */
+  added: string;
+}
+export interface Drawn {
+  drawing: T.Drawing;
+  shown: boolean;
+}
+
 /** A strategy being written. It stays while other screens are looked at. */
 export interface Editing {
   rules: T.Rules;
@@ -37,19 +47,30 @@ export interface Trial {
 /** In place of a strategy's name: what each instrument follows. */
 export const OWN = "*";
 /** Instruments that share one account. No symbol has a star in it. */
-export const GROUPS = { "*watchlist": "Whole watchlist" };
+export const GROUPS = { "*watchlist": "Whole watchlist", "*rotation": "Rotation, month by month", "*funds": "All the rotation’s funds" };
 
 export class Desk {
   trial = $state<Trial | null>(null);
   editing = $state<Editing | null>(null);
-  screen = $state<Screen>("chart");
+  /** Strategies the app comes with. */
+  presets = $state.raw<T.Rules[]>([]);
+  /** Those the user hasn't saved under the same name. */
+  readonly readyMade = $derived(this.presets.filter((p) => !this.settings?.strategies.some((s) => s.name === p.name)));
+  screen = $state<Screen>("terminal");
+  tab = $state<Tab>("signal");
   settings = $state<T.Settings | null>(null);
   rows = $state<T.WatchRow[]>([]);
   symbol = $state("");
   timeframe = $state<T.Timeframe>("1day");
   chart = $state.raw<T.ChartView | null>(null);
   agenda = $state.raw<T.Agenda | null>(null);
+  sentiment = $state.raw<T.Sentiment | null>(null);
+  turns = $state<Turn[]>([]);
+  /** The question being answered, with the reply so far. */
+  asking = $state<T.ChatTurn | null>(null);
+  drawings = $state<Drawn[]>([]);
   problems = $state<string[]>([]);
+  nextRun = $state<string | null>(null);
   /** Whether the chart is on its way. The first time its candles come from MetaTrader, which can take a minute. */
   loading = $state(false);
   /** Whether candles come from MetaTrader. Null until that is known. */
@@ -85,6 +106,7 @@ export class Desk {
 
   async start(): Promise<void> {
     await this.attempt("Loading", async () => {
+      this.presets = await this.api.presets();
       await this.reload();
     });
   }
@@ -99,14 +121,14 @@ export class Desk {
     return this.feed !== null && this.feed.state !== "on" && !this.settings?.sample_data;
   }
 
-  /** By its name. None is the built-in rule. */
+  /** By its name, saved or ready-made. None is the built-in rule. */
   strategy(name: string | null): T.Rules | null {
-    return this.settings?.strategies.find((s) => s.name === name) ?? null;
+    return [...(this.settings?.strategies ?? []), ...this.presets].find((s) => s.name === name) ?? null;
   }
 
   /** A name that no strategy has yet. */
   free(name: string): string {
-    const taken = new Set(this.settings?.strategies.map((s) => s.name));
+    const taken = new Set([...(this.settings?.strategies ?? []), ...this.presets].map((s) => s.name));
     const cut = name.slice(0, 50);
     let next = cut;
     for (let n = 2; taken.has(next); n++) next = `${cut} ${n}`;
@@ -156,22 +178,31 @@ export class Desk {
     const changed = settings.timeframe !== this.settings?.timeframe;
     this.settings = settings;
     this.rows = await this.api.watchlist();
+    this.nextRun = await this.api.nextRun();
     const listed = this.rows.some((r) => r.symbol === this.symbol);
     await this.show(listed ? this.symbol : (this.rows[0]?.symbol ?? ""), changed ? settings.timeframe : this.timeframe);
   }
 
   async show(symbol: string, timeframe: T.Timeframe): Promise<void> {
     const choice = ++this.choice;
+    if (symbol !== this.symbol || timeframe !== this.timeframe) {
+      // What was said and drawn belongs to the chart it was about.
+      this.turns = [];
+      this.asking = null;
+      this.drawings = [];
+    }
     this.symbol = symbol;
     this.timeframe = timeframe;
     this.chart = null;
     this.agenda = null;
+    this.sentiment = null;
     this.loading = symbol !== "";
     if (!symbol) return;
     try {
-      const agenda = await this.api.agenda(symbol);
+      const [agenda, sentiment] = await Promise.all([this.api.agenda(symbol), this.api.lastSentiment(symbol)]);
       if (choice !== this.choice) return;
       this.agenda = agenda;
+      this.sentiment = sentiment;
       const chart = await this.api.chart(symbol, timeframe);
       if (choice !== this.choice) return;
       this.chart = chart;
@@ -258,10 +289,12 @@ export class Desk {
     await this.reload();
   }
 
-  /** Has an instrument follow a strategy, or the built-in rule. */
+  /** Has an instrument follow a strategy, or the built-in rule. A ready-made one becomes one of the user's. */
   async follow(symbol: string, strategy: string | null): Promise<void> {
     await this.attempt("Changing the strategy", () =>
       this.change((settings) => {
+        const readyMade = this.readyMade.find((p) => p.name === strategy);
+        if (readyMade) settings.strategies.push(readyMade);
         for (const i of settings.instruments) if (i.symbol === symbol) i.strategy = strategy;
       }),
     );
@@ -314,5 +347,35 @@ export class Desk {
     } catch (e) {
       this.problems = [`The link didn't open: ${String(e)}`];
     }
+  }
+
+  async readNews(again: boolean): Promise<void> {
+    const symbol = this.symbol;
+    await this.attempt("Reading the news", async () => {
+      const read = await this.api.sentiment(symbol, again);
+      if (symbol === this.symbol) this.sentiment = read;
+    });
+  }
+
+  /** Whether there was an answer. */
+  async ask(question: string): Promise<boolean> {
+    const text = question.trim();
+    if (!text || this.busy) return false;
+    const choice = this.choice;
+    let answered = false;
+    await this.attempt("Claude is looking at the chart", async () => {
+      const history = this.turns.map(({ question, reply }) => ({ question, reply }));
+      this.asking = { question: text, reply: "" };
+      const answer = await this.api.ask(this.symbol, this.timeframe, history, text, (reply) => {
+        if (choice === this.choice && this.asking) this.asking.reply = reply;
+      }).finally(() => (this.asking = null));
+      answered = true;
+      if (choice !== this.choice) return;
+      const reply = answer.left_out.length ? `${answer.reply}\n\nNot drawn: ${answer.left_out.join("; ")}` : answer.reply;
+      const count = answer.drawings.length;
+      this.turns.push({ question: text, reply, added: count ? `+ ${count} ${count === 1 ? "drawing" : "drawings"}` : "" });
+      this.drawings.push(...answer.drawings.map((drawing) => ({ drawing, shown: true })));
+    });
+    return answered;
   }
 }

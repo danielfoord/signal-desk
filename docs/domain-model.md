@@ -31,6 +31,7 @@ Claude gives its judgement and can only hold a new position back.
 | Review | Claude agrees or disagrees, with confidence, risks and what would prove it wrong. |
 | Veto | A review that disagrees with opening a position. Nothing is opened. |
 | Blackout | The time around scheduled news when no new position is opened. |
+| Sentiment | Claude's reading of public news about an instrument, with links. |
 | Stop | The price at which a position is wrong. The strategy names it when the position opens, and closes the position itself. |
 | Default stop | The stop of a position whose strategy gives it none: 5% from the close that decides it, until the user says otherwise. The app closes the position at the first close at or past it, and opens none until the strategy wants something else. 0 is none. |
 | Risk | What a position loses at its stop, in percent of the account. A price that jumps past the stop loses more. |
@@ -45,9 +46,15 @@ Claude gives its judgement and can only hold a new position back.
 | Rate | How much of the currency of a price £1 was, by the last daily close before. Only lots go by it. |
 | Funds | The money a backtest is made with: what the account starts with, and what is paid in each month. |
 | First £1 | What £1 that was in the account from the start became. What is paid in later is no gain, so this isn't the profit on all that was paid in. |
-| Terms | What one backtest takes in place of the settings: sizes, funds, costs, whether shorts are allowed, the smallest lot, or the built-in rule's numbers. It changes no signal until the user saves it. |
+| Terms | What one backtest takes in place of the settings: sizes, funds, costs, whether shorts are allowed, the smallest lot, how many funds the rotation holds, or the built-in rule's numbers. It changes no signal until the user saves it. |
 | Request | A backtest that a program outside the window asks it to show. It waits until the window takes it, and changes no setting. |
 | Journal | Every signal made going forward. It is only added to. |
+| Scorecard | How journalled signals did, split by whether Claude agreed. |
+| Rotation | A few funds ranked once a month, of which the best are held in equal shares until the next. It is off until the user turns it on. |
+| Momentum | What the rotation ranks by: the mean of a fund's returns over 63, 126 and 252 candles, about 3, 6 and 12 months. |
+| Share | An equal part of the money. That of a fund that has fallen, or is under its 200-day average, stays in cash. |
+| Record | What the rotation said for each month, written down at the time. It is only added to. |
+| Drawing | A level, line, zone or marker that Claude puts on the chart. |
 
 ## Rules
 
@@ -59,27 +66,36 @@ Claude gives its judgement and can only hold a new position back.
    Their figures are those of the whole account, with every position sized by its stop. If any had no stop, because the default stop is 0, there are none.
    Gains stay in the account, so they compound. What is paid in is no gain, and waits in cash for the next position. Buying
    and holding gets the same payments on the same days. What exchange rates did to gains is left out.
-5. The journal holds only signals made at the time. Nothing is backfilled, and sample data is never journalled.
-6. Code sees closed candles up to the one it decides, and nothing else: no files, no network, no clock. See
+5. The scorecard judges only journalled signals. Nothing is backfilled.
+6. Sample data is never journalled.
+7. Code sees closed candles up to the one it decides, and nothing else: no files, no network, no clock. See
    `strategy-code.md`.
-7. If the calendar can't be read and the news guard is on, new positions wait.
-8. A position is sized so that its stop costs at most the risk of one trade, 1% of the account until the user says otherwise.
-   It is never larger than the largest position, 20%. Without a stop it has no size.
-   Signals, charts and backtests all use the default stop alike.
-9. All open positions together risk at most the total, 5%, and are never worth more than the account times its leverage. That is
-   1, which borrows nothing, until the user says otherwise, and never more than a UK broker may lend a private customer on the
-   instrument. A new one gets what is left, in the order of the watchlist. This holds for signals and for a backtest of several instruments in one account. One of
-   a single instrument has the account to itself.
-10. A signal comes once, when the stance changes. One that found no room isn't offered again when room frees up, and a backtest
+8. If the calendar can't be read and the news guard is on, new positions wait.
+
+9. The rotation decides a month by the candles before it, and fills at its first open. Its backtest and what it says for
+   this month come from the same code. It never goes short, and Claude and the news have no say in it.
+   The Backtest screen runs it with money too, month by month. It can also try one strategy on all of its funds, which is
+   another test: its picks have no part in that.
+10. A month goes on record once every fund has its candles, and stays as it was said. A month that began before the
+    rotation was turned on counts from the next open.
+11. A position is sized so that its stop costs at most the risk of one trade, 1% of the account until the user says otherwise.
+    It is never larger than the largest position, 20%. Without a stop it has no size.
+    Signals, charts and backtests all use the default stop alike.
+12. All open positions together risk at most the total, 5%, and are never worth more than the account times its leverage. That is
+    1, which borrows nothing, until the user says otherwise, and never more than a UK broker may lend a private customer on the
+    instrument. A new one gets what is left, in the order of the watchlist. This holds for signals and for a backtest of several instruments in one account. One of
+    a single instrument has the account to itself.
+13. A signal comes once, when the stance changes. One that found no room isn't offered again when room frees up, and a backtest
     of several instruments misses it too. An instrument that opens a position without a stop is left out of that backtest.
-11. With leverage a backtest watches the margin inside each candle, as if every position reached its worst price at the same
+14. With leverage a backtest watches the margin inside each candle, as if every position reached its worst price at the same
     time. After a close-out an instrument waits for its next signal. The account never goes below nothing. Interest is the
     overnight cost, paid on all of a position, and the screen says so where it is 0.
-12. A backtest rounds each position in forex or a commodity down to whole lots, after every limit on its size. One that comes to
+15. A backtest rounds each position in forex or a commodity down to whole lots, after every limit on its size. One that comes to
     less than the smallest lot isn't opened, isn't offered again, and is counted, with what the smallest lot would have taken.
     Without a rate the instrument can't be tested, unless its smallest lot is 0. Signals and the figures beside a chart are in
     percent of the account and know nothing of lots.
-13. Another program, such as Claude Code once the user has added the app to it, may keep strategies, say what follows them and change the sizes, funds and costs, through the same checks as
+
+16. Another program, such as Claude Code once the user has added the app to it, may keep strategies, say what follows them and change the sizes, funds and costs, through the same checks as
     the window. It makes no signal, sees no key and downloads nothing: it tests on the candles that are there. An open window shows
     what was changed within a second or two. What the user has typed there and not saved stays, but what is saved from the
     window is only what the user changed, never the rest of an old copy.
