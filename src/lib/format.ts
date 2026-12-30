@@ -90,8 +90,12 @@ export function sparkline(values: number[], width: number, height: number): stri
     .join("");
 }
 
-/** Whether a strategy needs candles of at most half an hour. */
-export const withinTheDay = (rules: Rules | null) => !!rules && (rules.day_trade || !!rules.pullback || /\b(session_|new_session|new_day|opening_)/.test(rules.code ?? ""));
+/** Whether candles of so many minutes are too long for a strategy that follows the trading day. Code can do that by the hour. */
+export function tooLong(rules: Rules | null, minutes: number): boolean {
+  if (!rules) return false;
+  if (rules.code) return minutes > 60 && /\b(session_|new_session|opening_)/.test(rules.code);
+  return minutes > 30 && (rules.day_trade || !!rules.pullback);
+}
 
 /** Whether a signal opens a position, and nothing held that back. */
 export const opens = (s: Signal) => s.stance !== s.previous && s.stance !== "flat" && !s.vetoed && !s.held_for;

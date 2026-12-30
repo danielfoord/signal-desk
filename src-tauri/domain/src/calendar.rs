@@ -54,18 +54,16 @@ impl Default for NewsGuard {
     }
 }
 
-/// A stretch of time around one event.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// A stretch of time around one event, in which nothing new is opened.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Window {
     pub from: NaiveDateTime,
     pub to: NaiveDateTime,
     pub event: Event,
-    /// False for events that are only shown.
-    pub blocks: bool,
 }
 
 /// The currencies whose news moves an instrument. Shares are taken to be priced in US dollars.
-pub fn currencies_of(instrument: &Instrument) -> Vec<&str> {
+fn currencies_of(instrument: &Instrument) -> Vec<&str> {
     match (instrument.class, instrument.symbol.as_str().split_once('/')) {
         (AssetClass::Stock, _) | (_, None) => vec!["USD"],
         (_, Some((base, quote))) => vec![base, quote],
@@ -74,16 +72,15 @@ pub fn currencies_of(instrument: &Instrument) -> Vec<&str> {
 
 impl NewsGuard {
     /// The windows that concern an instrument, in time order.
-    pub fn windows(&self, events: &[Event], instrument: &Instrument) -> Vec<Window> {
+    fn windows(&self, events: &[Event], instrument: &Instrument) -> Vec<Window> {
         let currencies = currencies_of(instrument);
         let mut windows: Vec<Window> = events
             .iter()
             // Forex Factory uses "All" for events that move everything.
-            .filter(|e| e.currency == "All" || currencies.contains(&e.currency.as_str()))
+            .filter(|e| self.impacts.contains(&e.impact) && (e.currency == "All" || currencies.contains(&e.currency.as_str())))
             .map(|e| Window {
                 from: e.time - TimeDelta::minutes(i64::from(self.minutes_before)),
                 to: e.time + TimeDelta::minutes(i64::from(self.minutes_after)),
-                blocks: self.enabled && self.impacts.contains(&e.impact),
                 event: e.clone(),
             })
             .collect();
@@ -93,9 +90,12 @@ impl NewsGuard {
 
     /// The blackout `at` falls in, if any. Windows that overlap count as one, so `to` is when trading is clear again.
     pub fn blackout(&self, events: &[Event], instrument: &Instrument, at: NaiveDateTime) -> Option<Window> {
-        let mut blocking = self.windows(events, instrument).into_iter().filter(|w| w.blocks);
-        let mut current = blocking.by_ref().find(|w| w.from <= at && at < w.to)?;
-        for next in blocking {
+        if !self.enabled {
+            return None;
+        }
+        let mut windows = self.windows(events, instrument).into_iter();
+        let mut current = windows.by_ref().find(|w| w.from <= at && at < w.to)?;
+        for next in windows {
             if next.from <= current.to {
                 current.to = current.to.max(next.to);
             }
@@ -136,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_windows_run_together_and_yellow_only_shows() {
+    fn overlapping_windows_run_together_and_yellow_holds_nothing_back() {
         let pair = instrument("EUR/USD", AssetClass::Forex);
         let events = [
             event("USD", Impact::High, 60),
@@ -145,7 +145,7 @@ mod tests {
             event("JPY", Impact::High, 60),
         ];
         let guard = NewsGuard::default();
-        assert_eq!(guard.windows(&events, &pair).len(), 3);
+        assert_eq!(guard.windows(&events, &pair).len(), 2);
         assert_eq!(guard.blackout(&events, &pair, at(29)), None);
         assert_eq!(guard.blackout(&events, &pair, at(30)).unwrap().to, at(130));
         assert_eq!(guard.blackout(&events, &pair, at(130)), None);

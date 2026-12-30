@@ -2,13 +2,18 @@
 
 use crate::{
     AppError, Desk,
-    ports::{Credential, Secret, SignInStep},
+    ports::{Credential, Feed, Secret, SignInStep},
 };
 use signaldesk_domain::{
     DomainError,
     market::{Instrument, Series, Timeframe},
     settings::Settings,
 };
+
+/// The most candles of one length to ask for. By the hour that is more than ten years, and by the minute about three months.
+const MOST: usize = 100_000;
+/// How many of the sample data there are.
+const MADE_UP: usize = 1500;
 
 impl Desk {
     pub fn settings(&self) -> Result<Settings, AppError> {
@@ -38,10 +43,6 @@ impl Desk {
         Ok(self.secrets.set(secret, (!value.is_empty()).then_some(value))?)
     }
 
-    pub(crate) fn required(&self, secret: Secret) -> Result<String, AppError> {
-        self.secrets.get(secret)?.ok_or(AppError::MissingSecret(secret))
-    }
-
     pub fn signed_in(&self) -> Result<bool, AppError> {
         Ok(self.account.credential()?.is_some())
     }
@@ -67,7 +68,7 @@ impl Desk {
     pub(crate) fn series(&self, settings: &Settings, instrument: &Instrument, timeframe: Timeframe) -> Result<Series, AppError> {
         let now = self.clock.now();
         let series = if settings.sample_data {
-            self.sample.series(&instrument.symbol, timeframe, settings.history, now)
+            self.sample.series(&instrument.symbol, timeframe, MADE_UP, now)
         } else {
             self.stored(instrument, timeframe)?
         };
@@ -75,13 +76,13 @@ impl Desk {
         if series.is_empty() { Err(AppError::NoData(format!("{} at {}", instrument.symbol, timeframe.name()))) } else { Ok(series) }
     }
 
-    fn download(&self, settings: &Settings, key: &str, instrument: &Instrument, timeframe: Timeframe) -> Result<(), AppError> {
-        let candles = self.market.fetch(key, instrument, timeframe, settings.history)?;
+    fn download(&self, instrument: &Instrument, timeframe: Timeframe) -> Result<(), AppError> {
+        let candles = self.market.fetch(instrument, timeframe, MOST)?;
         let series = Series::new(candles).without_weekends(timeframe, instrument.class).closed(timeframe, self.clock.now());
         if series.is_empty() {
             return Err(AppError::NoData(instrument.symbol.to_string()));
         }
-        Ok(self.candles.save(&instrument.symbol, timeframe, &series)?)
+        Ok(self.candles.add(&instrument.symbol, timeframe, series)?)
     }
 
     /// The candles, downloaded first if there are none of this length yet.
@@ -93,11 +94,22 @@ impl Desk {
     ) -> Result<Series, AppError> {
         match self.series(settings, instrument, timeframe) {
             Err(AppError::NoData(_)) if !settings.sample_data => {
-                self.download(settings, &self.required(Secret::TwelveDataKey)?, instrument, timeframe)?;
+                self.download(instrument, timeframe)?;
                 self.series(settings, instrument, timeframe)
             }
             found => found,
         }
+    }
+
+    /// Whether candles come from MetaTrader.
+    pub fn metatrader(&self) -> Result<Feed, AppError> {
+        Ok(self.market.feed()?)
+    }
+
+    /// Puts the app's service in MetaTrader. The user starts it there.
+    pub fn add_to_metatrader(&self) -> Result<Feed, AppError> {
+        self.market.add()?;
+        self.metatrader()
     }
 
     /// Downloads the whole watchlist's candles of one length. One that fails doesn't stop the others.
@@ -106,10 +118,11 @@ impl Desk {
         if settings.sample_data {
             return Ok(Vec::new());
         }
-        let key = self.required(Secret::TwelveDataKey)?;
+        // Once, not for each instrument.
+        self.market.ready()?;
         let mut problems = Vec::new();
         for instrument in &settings.instruments {
-            if let Err(e) = self.download(&settings, &key, instrument, timeframe) {
+            if let Err(e) = self.download(instrument, timeframe) {
                 problems.push((instrument.symbol.to_string(), e));
             }
         }
@@ -123,19 +136,23 @@ mod tests {
     use crate::{
         Terms, Tested,
         fakes::{World, desk},
+        ports::Feeding,
     };
     use chrono::Datelike;
-    use signaldesk_domain::{DomainError, market::AssetClass};
+    use signaldesk_domain::{
+        DomainError,
+        market::{AssetClass, Candle},
+    };
 
     #[test]
     fn only_good_settings_are_saved() {
         let (desk, _) = desk(World::default());
         let mut settings = desk.settings().unwrap();
-        settings.history = 1;
+        settings.model.clear();
         assert!(matches!(desk.save_settings(&settings), Err(AppError::Domain(DomainError::InvalidSettings(_)))));
-        settings.history = 500;
+        settings.model = "a model".into();
         desk.save_settings(&settings).unwrap();
-        assert_eq!(desk.settings().unwrap().history, 500);
+        assert_eq!(desk.settings().unwrap().model, "a model");
     }
 
     #[test]
@@ -149,10 +166,11 @@ mod tests {
     }
 
     #[test]
-    fn refreshing_needs_a_key_and_carries_on_after_a_failure() {
+    fn refreshing_needs_metatrader_and_carries_on_after_a_failure() {
         let (desk, world) = desk(World::default());
-        assert_eq!(desk.refresh(Timeframe::D1), Err(AppError::MissingSecret(Secret::TwelveDataKey)));
-        desk.set_secret(Secret::TwelveDataKey, "k").unwrap();
+        world.close_metatrader(true);
+        assert!(desk.refresh(Timeframe::D1).unwrap_err().to_string().contains("closed"));
+        world.close_metatrader(false);
         world.fail_fetch("MSFT");
         let problems = desk.refresh(Timeframe::D1).unwrap();
         assert_eq!(problems.len(), 1);
@@ -160,15 +178,52 @@ mod tests {
         assert_eq!(world.stored(), 3);
     }
 
+    /// Two candles from long before those that are fetched.
+    fn long_ago() -> Series {
+        let day = |n| chrono::NaiveDate::from_ymd_opt(2015, 6, n).unwrap().and_hms_opt(0, 0, 0).unwrap();
+        Series::new([1, 2].map(|n| Candle::new(day(n), 50.0, 51.0, 49.0, 50.0).unwrap()).to_vec())
+    }
+
+    #[test]
+    fn fetching_again_keeps_the_older_candles() {
+        let (desk, _) = desk(World::default());
+        let symbol = desk.settings().unwrap().instruments[0].symbol.clone();
+        desk.candles.add(&symbol, Timeframe::D1, long_ago()).unwrap();
+        for _ in 0..2 {
+            assert!(desk.refresh(Timeframe::D1).unwrap().is_empty());
+            let stored = desk.candles.load(&symbol, Timeframe::D1).unwrap();
+            assert_eq!(stored.candles()[..2], *long_ago().candles());
+            assert!(stored.len() > 100);
+        }
+    }
+
+    #[test]
+    fn a_failed_fetch_leaves_the_stored_candles_alone() {
+        let (desk, world) = desk(World::default());
+        let symbol = desk.settings().unwrap().instruments[0].symbol.clone();
+        desk.candles.add(&symbol, Timeframe::D1, long_ago()).unwrap();
+        world.fail_fetch(symbol.as_str());
+        assert_eq!(desk.refresh(Timeframe::D1).unwrap().len(), 1);
+        world.close_metatrader(true);
+        assert!(desk.refresh(Timeframe::D1).is_err());
+        assert_eq!(desk.candles.load(&symbol, Timeframe::D1).unwrap(), long_ago());
+    }
+
+    #[test]
+    fn the_service_is_added_to_metatrader_and_started_there() {
+        let (desk, _) = desk(World::default());
+        assert_eq!(desk.metatrader().unwrap(), Feed { state: Feeding::Missing, server: None });
+        assert_eq!(desk.add_to_metatrader().unwrap(), Feed { state: Feeding::Off, server: None });
+    }
+
     #[test]
     fn the_candles_fetched_and_analysed_are_of_the_length_asked_for() {
         let (desk, world) = desk(World::default());
-        desk.set_secret(Secret::TwelveDataKey, "k").unwrap();
         assert_eq!(desk.settings().unwrap().timeframe, Timeframe::D1);
         assert!(desk.refresh(Timeframe::H1).unwrap().is_empty());
         let symbol = &desk.settings().unwrap().instruments[0].symbol;
-        assert!(desk.chart(symbol, Timeframe::H1).is_ok());
-        assert!(desk.chart(symbol, Timeframe::D1).is_err());
+        assert!(!desk.candles.load(symbol, Timeframe::H1).unwrap().is_empty());
+        assert!(desk.candles.load(symbol, Timeframe::D1).unwrap().is_empty());
         let report = desk.analyse(Timeframe::H1, false).unwrap();
         assert_eq!(report.outcomes.len(), 4);
         assert!(report.outcomes.iter().all(|o| o.signal.timeframe == Timeframe::H1));
@@ -176,12 +231,26 @@ mod tests {
     }
 
     #[test]
+    fn a_chart_downloads_the_candles_it_lacks_once() {
+        let (desk, world) = desk(World::default());
+        let symbol = &desk.settings().unwrap().instruments[0].symbol;
+        world.close_metatrader(true);
+        assert!(desk.chart(symbol, Timeframe::H4).unwrap_err().to_string().contains("closed"));
+        world.close_metatrader(false);
+        assert!(desk.chart(symbol, Timeframe::H4).is_ok());
+        // Now they are there, with MetaTrader open or not.
+        world.close_metatrader(true);
+        assert!(desk.chart(symbol, Timeframe::H4).is_ok());
+    }
+
+    #[test]
     fn a_backtest_downloads_the_candles_it_lacks_once() {
         let (desk, world) = desk(World::default());
         let symbol = &desk.settings().unwrap().instruments[0].symbol;
         let test = |timeframe| desk.backtest(symbol, timeframe, None, Tested::Followed, &Terms::default());
-        assert_eq!(test(Timeframe::M30), Err(AppError::MissingSecret(Secret::TwelveDataKey)));
-        desk.set_secret(Secret::TwelveDataKey, "k").unwrap();
+        world.close_metatrader(true);
+        assert!(test(Timeframe::M30).is_err());
+        world.close_metatrader(false);
         assert!(test(Timeframe::M30).is_ok());
         assert_eq!(world.stored(), 1);
         // Now they are there, so nothing is asked for.
@@ -192,10 +261,9 @@ mod tests {
     #[test]
     fn weekends_are_neither_stored_nor_read_from_older_files() {
         let (desk, world) = desk(World::default());
-        desk.set_secret(Secret::TwelveDataKey, "k").unwrap();
         let settings = desk.settings().unwrap();
         // The candles that are fetched have every day of the week.
-        let all = desk.market.fetch("k", &settings.instruments[0], Timeframe::D1, 1).unwrap();
+        let all = desk.market.fetch(&settings.instruments[0], Timeframe::D1, 1).unwrap();
         let weekdays = |series: &Series| series.candles().iter().all(|c| c.time.weekday().num_days_from_monday() < 5);
         desk.refresh(Timeframe::D1).unwrap();
         for instrument in &settings.instruments {
@@ -206,7 +274,7 @@ mod tests {
             }
             assert!(weekdays(&saved) && saved.len() < all.len());
             // As an older version saved them.
-            desk.candles.save(&instrument.symbol, Timeframe::D1, &Series::new(all.clone())).unwrap();
+            desk.candles.add(&instrument.symbol, Timeframe::D1, Series::new(all.clone())).unwrap();
             assert_eq!(desk.series(&settings, instrument, Timeframe::D1).unwrap(), saved);
             let tested = desk.backtest(&instrument.symbol, Timeframe::D1, None, Tested::BuiltIn, &Terms::default()).unwrap();
             assert!(tested.report.curve.iter().all(|p| p.time.weekday().num_days_from_monday() < 5));

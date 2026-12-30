@@ -154,11 +154,17 @@ async fn settings_change_only_where_it_was_said() {
 }
 
 #[tokio::test]
+async fn it_fetches_no_candles() {
+    let client = client("candles").await;
+    std::fs::write(client.folder.join("settings.toml"), "").unwrap();
+    let (why, wrong) = client.ask("backtest", json!({ "symbol": "AAPL" })).await;
+    assert!(wrong && why.contains("Open the chart there first"), "{why}");
+}
+
+#[tokio::test]
 async fn it_has_no_way_to_a_key() {
     let client = client("keys").await;
-    std::fs::write(client.folder.join("settings.toml"), "").unwrap();
-    // Without stored candles the window would download them with the key.
-    let (why, wrong) = client.ask("backtest", json!({ "symbol": "AAPL" })).await;
-    assert!(wrong && why.contains("open it in SignalDesk"), "{why}");
-    assert!(client.desk().secrets.get(Secret::TwelveDataKey).is_err());
+    for secret in Secret::ALL {
+        assert!(client.desk().secrets.get(secret).is_err());
+    }
 }

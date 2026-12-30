@@ -1,7 +1,7 @@
 [package]
 name = "signaldesk-infrastructure"
 version = "0.0.0"
-description = "Files, the keychain, Twelve Data, Claude and webhooks"
+description = "Files, the keychain, MetaTrader, Claude and webhooks"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -13,7 +13,7 @@ chrono = { workspace = true, features = ["clock"] }
 serde.workspace = true
 serde_json.workspace = true
 toml = "1"
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "query", "rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
 keyring = "4"
 sha2 = "0.11"
 rhai = { version = "1.27", default-features = false, features = ["std", "no_module", "no_time", "no_custom_syntax"] }

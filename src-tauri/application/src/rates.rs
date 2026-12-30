@@ -1,6 +1,6 @@
 //! What a pound was worth in other currencies, which lots are counted by.
 
-use crate::{AppError, Desk, LotView, PortError, ports::Secret};
+use crate::{AppError, Desk, LotView, PortError};
 use chrono::{NaiveDateTime, TimeDelta};
 use signaldesk_domain::{
     lots::Rates,
@@ -8,7 +8,7 @@ use signaldesk_domain::{
     settings::Settings,
 };
 
-/// The most that Twelve Data gives at once: about 20 years.
+/// About 20 years.
 const HISTORY: usize = 5000;
 /// A rate this old still does for lots. It keeps a holiday, or a day without a network, from asking again and again.
 const DAYS_OLD: i64 = 7;
@@ -45,13 +45,13 @@ impl Desk {
     }
 
     fn download_rates(&self, pair: &Instrument, now: NaiveDateTime) -> Result<Series, AppError> {
-        let candles = self.market.fetch(&self.required(Secret::TwelveDataKey)?, pair, Timeframe::D1, HISTORY)?;
+        let candles = self.market.fetch(pair, Timeframe::D1, HISTORY)?;
         let series = Series::new(candles).without_weekends(Timeframe::D1, pair.class).closed(Timeframe::D1, now);
         if series.is_empty() {
             return Err(PortError("there are no candles of it".into()).into());
         }
-        self.rate_candles.save(&pair.symbol, Timeframe::D1, &series)?;
-        Ok(series)
+        self.rate_candles.add(&pair.symbol, Timeframe::D1, series)?;
+        Ok(self.rate_candles.load(&pair.symbol, Timeframe::D1)?)
     }
 }
 
@@ -81,7 +81,6 @@ mod tests {
     use crate::{
         AppError, Group, Terms, Tested,
         fakes::{World, desk},
-        ports::Secret,
     };
     use signaldesk_domain::{
         backtest::Funds,
@@ -101,7 +100,6 @@ mod tests {
     #[test]
     fn a_backtest_gets_the_rate_that_lots_need_once() {
         let (desk, world) = desk(World::default());
-        desk.set_secret(Secret::TwelveDataKey, "k").unwrap();
         let tested = || desk.backtest(&euros(), Timeframe::D1, None, Tested::BuiltIn, &terms());
         let view = tested().unwrap();
         assert_eq!(world.rates_stored(), ["GBP/USD"]);
@@ -118,7 +116,6 @@ mod tests {
     #[test]
     fn without_a_rate_it_says_what_is_missing_and_how_to_do_without() {
         let (desk, world) = desk(World::default());
-        desk.set_secret(Secret::TwelveDataKey, "k").unwrap();
         world.fail_fetch("GBP/USD");
         let failed = desk.backtest(&euros(), Timeframe::D1, None, Tested::BuiltIn, &terms()).unwrap_err();
         assert!(matches!(&failed, AppError::NoRate { pair, .. } if pair == "GBP/USD"));
@@ -162,7 +159,6 @@ mod tests {
     #[test]
     fn an_old_rate_does_when_a_newer_one_cant_be_had() {
         let (desk, world) = desk(World::default());
-        desk.set_secret(Secret::TwelveDataKey, "k").unwrap();
         world.put_rate("GBP/USD", 1.25);
         world.fail_fetch("GBP/USD");
         let view = desk.backtest(&euros(), Timeframe::D1, None, Tested::BuiltIn, &terms()).unwrap();

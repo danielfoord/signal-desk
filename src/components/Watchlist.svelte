@@ -3,8 +3,6 @@
   import { badge, percent, price, sparkline } from "../lib/format";
 
   let { desk }: { desk: Desk } = $props();
-  const chart = $derived(desk.chart);
-  const cost = $derived(desk.settings?.instruments.find((i) => i.symbol === desk.symbol)?.cost_bps);
   const word = (row: (typeof desk.rows)[number]) => (row.vetoed ? "VETOED" : (row.action ?? ""));
 </script>
 
@@ -17,7 +15,7 @@
     <button class="row quiet" aria-pressed={row.symbol === desk.symbol} onclick={() => desk.show(row.symbol, desk.timeframe)}>
       <span>
         <span class="symbol">{row.symbol}</span>
-        <span class="tag {word(row) || 'muted'}">{word(row) ? badge(word(row)) : "No data"}</span>
+        <span class="tag {word(row) || 'muted'}">{word(row) ? badge(word(row)) : row.price === null ? "No data" : "No signal"}</span>
       </span>
       <svg viewBox="0 0 52 20" width="52" height="20" aria-hidden="true">
         <path d={sparkline(row.recent, 52, 18)} fill="none" stroke={(row.change_pct ?? 0) < 0 ? "var(--sell)" : "var(--buy)"} />
@@ -30,18 +28,6 @@
   {:else}
     <p class="muted empty">Nothing on the watchlist. Add instruments in Settings.</p>
   {/each}
-  <span class="spacer"></span>
-  {#if chart}
-    <div class="ph inputs"><h2>Rule inputs · {chart.symbol}</h2></div>
-    <div class="mono values">
-      {#each chart.lines as line (line.name)}
-        <div class="kv"><span class="muted">{line.name}</span><span>{price(line.values.at(-1))}</span></div>
-      {/each}
-      <div class="kv"><span class="muted">RSI {chart.rsi_period}</span><span>{chart.rsi.at(-1)?.toFixed(1) ?? "–"}</span></div>
-      <div class="kv"><span class="muted">ATR 14</span><span>{price(chart.atr, chart.candles.at(-1)?.close)}</span></div>
-      <div class="kv"><span class="muted">Cost</span><span>{cost ?? "–"} bps</span></div>
-    </div>
-  {/if}
 </aside>
 
 <style>
@@ -55,7 +41,4 @@
   .num { text-align: right; }
   .change { font-size: 11px; }
   .empty { padding: 0 10px; }
-  .spacer { flex: 1; }
-  .inputs { border-top: 1px solid var(--line); }
-  .values { padding: 6px 10px 10px; }
 </style>

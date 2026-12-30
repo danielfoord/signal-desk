@@ -1,18 +1,15 @@
 //! What the use cases need from outside. `infrastructure` brings the real ones, the tests bring fakes.
 
-use crate::{ChatTurn, PortError, Terms};
+use crate::{PortError, Terms};
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 use signaldesk_domain::{
     backtest::Stats,
     calendar::{Calendar, Event},
     code::{Fault, Run},
-    drawing::Shape,
     market::{Candle, Instrument, Series, Symbol, Timeframe},
     review::Review,
-    rotation::Entry,
     rules::Rules,
-    sentiment::Sentiment,
     session::Session,
     settings::Settings,
     signal::Signal,
@@ -25,16 +22,14 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Secret {
-    TwelveDataKey,
     WebhookUrl,
 }
 
 impl Secret {
-    pub const ALL: [Self; 2] = [Self::TwelveDataKey, Self::WebhookUrl];
+    pub const ALL: [Self; 1] = [Self::WebhookUrl];
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::TwelveDataKey => "Twelve Data API key",
             Self::WebhookUrl => "webhook address",
         }
     }
@@ -49,18 +44,13 @@ pub trait SettingsStore: Send + Sync {
 pub trait CandleStore: Send + Sync {
     /// Empty if there are none.
     fn load(&self, symbol: &Symbol, timeframe: Timeframe) -> Result<Series, PortError>;
-    fn save(&self, symbol: &Symbol, timeframe: Timeframe, series: &Series) -> Result<(), PortError>;
+    /// Adds them to those that are stored: newer ones win, and none is ever lost.
+    fn add(&self, symbol: &Symbol, timeframe: Timeframe, series: Series) -> Result<(), PortError>;
 }
 
 pub trait Journal: Send + Sync {
     fn read(&self) -> Result<Vec<Signal>, PortError>;
     fn append(&self, signal: &Signal) -> Result<(), PortError>;
-}
-
-/// The record of the monthly rotation, oldest first. It is only added to.
-pub trait RotationJournal: Send + Sync {
-    fn read(&self) -> Result<Vec<Entry>, PortError>;
-    fn append(&self, entry: &Entry) -> Result<(), PortError>;
 }
 
 pub trait Secrets: Send + Sync {
@@ -121,8 +111,35 @@ pub trait Tools: Send + Sync {
     fn disconnect(&self) -> Result<(), PortError>;
 }
 
+/// Whether candles come from MetaTrader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Feeding {
+    On,
+    /// The app's service is in it, but doesn't run, or it is closed.
+    Off,
+    /// The service isn't in it yet.
+    Missing,
+    /// It isn't on this computer.
+    NotFound,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Feed {
+    pub state: Feeding,
+    /// The broker's server that the candles come from, while they do.
+    pub server: Option<String>,
+}
+
+/// The user's MetaTrader, where candles come from.
 pub trait MarketData: Send + Sync {
-    fn fetch(&self, key: &str, instrument: &Instrument, timeframe: Timeframe, count: usize) -> Result<Vec<Candle>, PortError>;
+    /// Says what to do if it can't be asked for candles now.
+    fn ready(&self) -> Result<(), PortError>;
+    /// As many as there are, up to `count`, the last of which may still be forming.
+    fn fetch(&self, instrument: &Instrument, timeframe: Timeframe, count: usize) -> Result<Vec<Candle>, PortError>;
+    fn feed(&self) -> Result<Feed, PortError>;
+    /// Puts the app's service in MetaTrader. The user starts it there.
+    fn add(&self) -> Result<(), PortError>;
 }
 
 /// Everything Claude sees about a signal. All the numbers are worked out here, none by Claude.
@@ -143,39 +160,10 @@ pub struct Snapshot {
     pub last_candles: Vec<Candle>,
     /// Of the whole account. None if a position had no stop to size it by.
     pub backtest_recent: Option<Stats>,
-    /// How the news leans, if it was read.
-    pub news: Option<Sentiment>,
-    /// Scheduled news under way right now, during which nothing new should be opened.
-    pub blackout: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct DrawingRequest {
-    pub label: String,
-    pub shape: Shape,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Answer {
-    pub reply: String,
-    pub drawings: Vec<DrawingRequest>,
 }
 
 pub trait Claude: Send + Sync {
     fn review(&self, credential: &Credential, model: &str, snapshot: &Snapshot) -> Result<Review, PortError>;
-    /// Searches public and trading news and says how it leans. Links must be ones the search returned.
-    fn sentiment(&self, credential: &Credential, model: &str, instrument: &Instrument, now: NaiveDateTime) -> Result<Sentiment, PortError>;
-    /// A question about the chart. `history` is what was said before, oldest first. `on_reply` gets the reply so far
-    /// each time there is more of it.
-    fn ask(
-        &self,
-        credential: &Credential,
-        model: &str,
-        chart: &Snapshot,
-        history: &[ChatTurn],
-        question: &str,
-        on_reply: &mut dyn FnMut(&str),
-    ) -> Result<Answer, PortError>;
     /// Turns a description into conditions, or into code where they can't say it. `current` is the strategy to change, if it
     /// isn't a new one. `wrong` is an earlier try and what was wrong with it. The rules may not be valid.
     fn draft(
@@ -263,12 +251,6 @@ pub trait SampleData: Send + Sync {
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> NaiveDateTime;
-}
-
-pub trait SentimentStore: Send + Sync {
-    /// The last reading for a symbol.
-    fn load(&self, symbol: &Symbol) -> Result<Option<Sentiment>, PortError>;
-    fn save(&self, sentiment: &Sentiment) -> Result<(), PortError>;
 }
 
 pub trait CalendarFeed: Send + Sync {

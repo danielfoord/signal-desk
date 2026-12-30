@@ -1,15 +1,13 @@
 //! Stand-ins for everything outside, all in memory.
 
-use crate::{ChatTurn, Desk, PortError, ports::*};
+use crate::{Desk, PortError, ports::*};
 use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
 use signaldesk_domain::{
     calendar::{Calendar, Event, Impact},
     code::{Fault, Run},
     market::{Candle, Instrument, Series, Symbol, Timeframe},
     review::{Confidence, Review, Verdict},
-    rotation::Entry,
     rules::{Comparison, Condition, Operand, Rules},
-    sentiment::{Mood, Sentiment},
     session::Session,
     settings::Settings,
     signal::Signal,
@@ -30,31 +28,24 @@ struct State {
     signed_in: bool,
     sent: Vec<String>,
     questions: Vec<String>,
-    history_length: usize,
     reviews: usize,
     verdict: Verdict,
-    drawings: Vec<DrawingRequest>,
     draft: Rules,
     /// What Claude converts to, one after the other.
     conversions: Vec<String>,
     /// What Claude was last asked to change.
     changed: Option<Rules>,
-    rotation_candles: HashMap<Symbol, Series>,
     rates: HashMap<Symbol, Series>,
-    rotation: Vec<Entry>,
-    /// Downloads that are let through before the plan's limit is reached.
+    /// Downloads that are let through before MetaTrader stops.
     downloads: usize,
-    later: TimeDelta,
+    closed: bool,
+    feeding: Feeding,
     fail_fetch: Option<String>,
     fail_webhook: bool,
     events: Vec<Event>,
     calendar: Option<Calendar>,
     calendar_fetches: usize,
     fail_calendar: bool,
-    sentiments: HashMap<Symbol, Sentiment>,
-    readings: usize,
-    fail_sentiment: bool,
-    reviewed_with_news: bool,
     to_show: Option<ToShow>,
     connected: bool,
 }
@@ -69,28 +60,21 @@ impl Default for State {
             signed_in: false,
             sent: Vec::new(),
             questions: Vec::new(),
-            history_length: 0,
             reviews: 0,
             verdict: Verdict::Agree,
-            drawings: Vec::new(),
             draft: Rules::default(),
             conversions: Vec::new(),
             changed: None,
-            rotation_candles: HashMap::new(),
             rates: HashMap::new(),
-            rotation: Vec::new(),
             downloads: usize::MAX,
-            later: TimeDelta::zero(),
+            closed: false,
+            feeding: Feeding::Missing,
             fail_fetch: None,
             fail_webhook: false,
             events: Vec::new(),
             calendar: None,
             calendar_fetches: 0,
             fail_calendar: false,
-            sentiments: HashMap::new(),
-            readings: 0,
-            fail_sentiment: false,
-            reviewed_with_news: false,
             to_show: None,
             connected: false,
         }
@@ -171,9 +155,6 @@ impl World {
     pub fn questions(&self) -> Vec<String> {
         self.0.lock().unwrap().questions.clone()
     }
-    pub fn history_length(&self) -> usize {
-        self.0.lock().unwrap().history_length
-    }
     pub fn reviews(&self) -> usize {
         self.0.lock().unwrap().reviews
     }
@@ -190,9 +171,6 @@ impl World {
     }
     pub fn set_verdict(&self, verdict: Verdict) {
         self.0.lock().unwrap().verdict = verdict;
-    }
-    pub fn will_draw(&self, drawings: Vec<DrawingRequest>) {
-        self.0.lock().unwrap().drawings = drawings;
     }
     pub fn will_draft(&self, rules: Rules) {
         self.0.lock().unwrap().draft = rules;
@@ -211,11 +189,8 @@ impl World {
     pub fn allow_downloads(&self, count: usize) {
         self.0.lock().unwrap().downloads = count;
     }
-    pub fn wait(&self, days: i64) {
-        self.0.lock().unwrap().later += TimeDelta::days(days);
-    }
-    pub fn rotation_record(&self) -> Vec<Entry> {
-        self.0.lock().unwrap().rotation.clone()
+    pub fn close_metatrader(&self, closed: bool) {
+        self.0.lock().unwrap().closed = closed;
     }
     pub fn fail_fetch(&self, symbol: &str) {
         self.0.lock().unwrap().fail_fetch = Some(symbol.into());
@@ -242,15 +217,6 @@ impl World {
     pub fn fail_calendar(&self) {
         self.0.lock().unwrap().fail_calendar = true;
     }
-    pub fn readings(&self) -> usize {
-        self.0.lock().unwrap().readings
-    }
-    pub fn fail_sentiment(&self) {
-        self.0.lock().unwrap().fail_sentiment = true;
-    }
-    pub fn reviewed_with_news(&self) -> bool {
-        self.0.lock().unwrap().reviewed_with_news
-    }
     pub fn fail_webhook(&self) {
         self.0.lock().unwrap().fail_webhook = true;
     }
@@ -266,12 +232,16 @@ impl SettingsStore for World {
     }
 }
 
+fn join(stored: &mut Series, newer: Series) {
+    *stored = newer.with_older(std::mem::take(stored));
+}
+
 impl CandleStore for World {
     fn load(&self, symbol: &Symbol, timeframe: Timeframe) -> Result<Series, PortError> {
         Ok(self.0.lock().unwrap().candles.get(&(symbol.clone(), timeframe)).cloned().unwrap_or_default())
     }
-    fn save(&self, symbol: &Symbol, timeframe: Timeframe, series: &Series) -> Result<(), PortError> {
-        self.0.lock().unwrap().candles.insert((symbol.clone(), timeframe), series.clone());
+    fn add(&self, symbol: &Symbol, timeframe: Timeframe, series: Series) -> Result<(), PortError> {
+        join(self.0.lock().unwrap().candles.entry((symbol.clone(), timeframe)).or_default(), series);
         Ok(())
     }
 }
@@ -315,16 +285,28 @@ impl Account for World {
 }
 
 impl MarketData for World {
-    fn fetch(&self, _: &str, instrument: &Instrument, _: Timeframe, count: usize) -> Result<Vec<Candle>, PortError> {
+    fn ready(&self) -> Result<(), PortError> {
+        if self.0.lock().unwrap().closed { Err(PortError("MetaTrader: it is closed".into())) } else { Ok(()) }
+    }
+    fn feed(&self) -> Result<Feed, PortError> {
+        let state = self.0.lock().unwrap().feeding;
+        Ok(Feed { state, server: (state == Feeding::On).then(|| "Broker-Demo".into()) })
+    }
+    fn add(&self) -> Result<(), PortError> {
+        self.0.lock().unwrap().feeding = Feeding::Off;
+        Ok(())
+    }
+    fn fetch(&self, instrument: &Instrument, _: Timeframe, count: usize) -> Result<Vec<Candle>, PortError> {
+        self.ready()?;
         if self.0.lock().unwrap().fail_fetch.as_deref() == Some(instrument.symbol.as_str()) {
             return Err(PortError("no such symbol".into()));
         }
         {
             let mut state = self.0.lock().unwrap();
-            state.downloads = state.downloads.checked_sub(1).ok_or(PortError("out of credits".into()))?;
+            state.downloads = state.downloads.checked_sub(1).ok_or(PortError("it stopped".into()))?;
         }
         if count == 5000 {
-            return Ok(fund(&instrument.symbol, self.now()));
+            return Ok(years(self.now()));
         }
         Ok(turning().candles().to_vec())
     }
@@ -383,18 +365,8 @@ impl Claude for World {
         state.changed = current.cloned();
         Ok(Draft { rules: state.draft.clone(), notes: "n".into() })
     }
-    fn sentiment(&self, _: &Credential, _: &str, instrument: &Instrument, now: NaiveDateTime) -> Result<Sentiment, PortError> {
+    fn review(&self, _: &Credential, _: &str, _: &Snapshot) -> Result<Review, PortError> {
         let mut state = self.0.lock().unwrap();
-        if state.fail_sentiment {
-            return Err(PortError("the search failed".into()));
-        }
-        state.readings += 1;
-        let symbol = instrument.symbol.clone();
-        Ok(Sentiment { symbol, at: now, mood: Mood::Neutral, confidence: Confidence::Low, summary: "s".into(), drivers: vec![] })
-    }
-    fn review(&self, _: &Credential, _: &str, snapshot: &Snapshot) -> Result<Review, PortError> {
-        let mut state = self.0.lock().unwrap();
-        state.reviewed_with_news = snapshot.news.is_some();
         state.reviews += 1;
         Ok(Review {
             verdict: state.verdict,
@@ -403,22 +375,6 @@ impl Claude for World {
             invalidation: "i".into(),
             risks: vec![],
         })
-    }
-    fn ask(
-        &self,
-        _: &Credential,
-        _: &str,
-        _: &Snapshot,
-        history: &[ChatTurn],
-        question: &str,
-        on_reply: &mut dyn FnMut(&str),
-    ) -> Result<Answer, PortError> {
-        on_reply("He");
-        on_reply("Here.");
-        let mut state = self.0.lock().unwrap();
-        state.questions.push(question.into());
-        state.history_length = history.len();
-        Ok(Answer { reply: "Here.".into(), drawings: state.drawings.clone() })
     }
 }
 
@@ -436,16 +392,6 @@ impl Webhook for World {
 impl SampleData for World {
     fn series(&self, _: &Symbol, _: Timeframe, count: usize, _: NaiveDateTime) -> Series {
         candles((0..count).map(|i| 100.0 + 20.0 * (i as f64 / 40.0).sin() + (i as f64 / 5.0).sin()))
-    }
-}
-
-impl SentimentStore for World {
-    fn load(&self, symbol: &Symbol) -> Result<Option<Sentiment>, PortError> {
-        Ok(self.0.lock().unwrap().sentiments.get(symbol).cloned())
-    }
-    fn save(&self, sentiment: &Sentiment) -> Result<(), PortError> {
-        self.0.lock().unwrap().sentiments.insert(sentiment.symbol.clone(), sentiment.clone());
-        Ok(())
     }
 }
 
@@ -472,32 +418,19 @@ impl CalendarStore for World {
 
 impl Clock for World {
     fn now(&self) -> NaiveDateTime {
-        start() + TimeDelta::days(5000) + self.0.lock().unwrap().later
+        start() + TimeDelta::days(5000)
     }
 }
 
-/// The rotation's candles are kept apart from the watchlist's.
-struct Funds(World);
-
-impl CandleStore for Funds {
-    fn load(&self, symbol: &Symbol, _: Timeframe) -> Result<Series, PortError> {
-        Ok(self.0.0.lock().unwrap().rotation_candles.get(symbol).cloned().unwrap_or_default())
-    }
-    fn save(&self, symbol: &Symbol, _: Timeframe, series: &Series) -> Result<(), PortError> {
-        self.0.0.lock().unwrap().rotation_candles.insert(symbol.clone(), series.clone());
-        Ok(())
-    }
-}
-
-/// And so are the exchange rates.
+/// The exchange rates are kept apart from the watchlist's candles.
 struct Rates(World);
 
 impl CandleStore for Rates {
     fn load(&self, symbol: &Symbol, _: Timeframe) -> Result<Series, PortError> {
         Ok(self.0.0.lock().unwrap().rates.get(symbol).cloned().unwrap_or_default())
     }
-    fn save(&self, symbol: &Symbol, _: Timeframe, series: &Series) -> Result<(), PortError> {
-        self.0.0.lock().unwrap().rates.insert(symbol.clone(), series.clone());
+    fn add(&self, symbol: &Symbol, _: Timeframe, series: Series) -> Result<(), PortError> {
+        join(self.0.0.lock().unwrap().rates.entry(symbol.clone()).or_default(), series);
         Ok(())
     }
 }
@@ -530,30 +463,11 @@ impl Requests for World {
     }
 }
 
-impl RotationJournal for World {
-    fn read(&self) -> Result<Vec<Entry>, PortError> {
-        Ok(self.0.lock().unwrap().rotation.clone())
-    }
-    fn append(&self, entry: &Entry) -> Result<(), PortError> {
-        self.0.lock().unwrap().rotation.push(entry.clone());
-        Ok(())
-    }
-}
-
-/// Five years up to yesterday. SPY, QQQ and GLD rise, GLD the most; the rest fall.
-fn fund(symbol: &Symbol, now: NaiveDateTime) -> Vec<Candle> {
-    let daily: f64 = match symbol.as_str() {
-        "GLD" => 1.0008,
-        "QQQ" => 1.0006,
-        "SPY" => 1.0004,
-        _ => 0.9998,
-    };
-    (0..1800)
-        .map(|i| {
-            let (open, close) = (100.0 * daily.powi(i), 100.0 * daily.powi(i + 1));
-            Candle::new(now - TimeDelta::days(i64::from(1800 - i)), open, open.max(close), open.min(close), close).unwrap()
-        })
-        .collect()
+/// Five years up to yesterday, rising a little each day.
+fn years(now: NaiveDateTime) -> Vec<Candle> {
+    let price = |i: i32| 100.0 * 1.0002_f64.powi(i);
+    let day = |i| Candle::new(now - TimeDelta::days(i64::from(1800 - i)), price(i), price(i + 1), price(i), price(i + 1)).unwrap();
+    (0..1800).map(day).collect()
 }
 
 pub fn desk(world: World) -> (Desk, World) {
@@ -568,15 +482,12 @@ pub fn desk(world: World) -> (Desk, World) {
         webhook: Box::new(world.clone()),
         sample: Box::new(world.clone()),
         clock: Box::new(world.clone()),
-        sentiments: Box::new(world.clone()),
         calendar_feed: Box::new(world.clone()),
         calendar_store: Box::new(world.clone()),
         exporter: Box::new(world.clone()),
         scripts: Box::new(world.clone()),
         requests: Box::new(world.clone()),
         tools: Box::new(world.clone()),
-        rotation_candles: Box::new(Funds(world.clone())),
-        rotation_journal: Box::new(world.clone()),
         rate_candles: Box::new(Rates(world.clone())),
     };
     (desk, world)

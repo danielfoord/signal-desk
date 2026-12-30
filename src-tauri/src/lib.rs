@@ -1,6 +1,8 @@
 //! The window around the use cases: commands, the scheduled look and updates. No rules live here.
 
 mod commands;
+#[cfg(target_os = "macos")]
+mod menu;
 mod outside;
 mod schedule;
 mod updates;
@@ -10,6 +12,8 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
+#[cfg(target_os = "macos")]
+use tauri::Emitter;
 use tauri::Manager;
 
 /// What the commands work with.
@@ -41,7 +45,7 @@ pub fn serve() {
 }
 
 pub fn run() {
-    let result = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -67,34 +71,31 @@ pub fn run() {
             commands::signed_in,
             commands::sign_in,
             commands::sign_out,
-            commands::ask,
             commands::watchlist,
             commands::chart,
             commands::backtest,
             commands::backtest_together,
-            commands::presets,
             commands::strategy_code,
             commands::check_strategy,
             commands::draft_strategy,
             commands::export_mql5,
             commands::export_pine,
-            commands::rotation,
-            commands::update_rotation,
-            commands::scorecard,
             commands::agenda,
-            commands::sentiment,
-            commands::last_sentiment,
-            commands::next_run,
             commands::asked_to_show,
             commands::claude_code,
             commands::connect_claude_code,
+            commands::metatrader,
+            commands::add_to_metatrader,
             updates::about_updates,
             updates::set_auto_update,
             updates::check_update,
             updates::install_update,
-        ])
-        .run(context());
-    if let Err(e) = result {
+        ]);
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(menu::create).on_menu_event(|app, event| {
+        let _ = app.emit("menu", event.id().0.as_str());
+    });
+    if let Err(e) = builder.run(context()) {
         eprintln!("SignalDesk couldn't start: {e}");
         std::process::exit(1);
     }

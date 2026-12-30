@@ -1,8 +1,6 @@
-//! Reading only: the watchlist, a chart, a backtest and the scorecard.
+//! Reading only: the watchlist, a chart and a backtest.
 
-use crate::{
-    AppError, BacktestView, ChartView, Desk, JournalRow, LeftOut, LotView, Mark, MemberView, ScorecardView, TogetherView, WatchRow,
-};
+use crate::{AppError, BacktestView, ChartView, Desk, LeftOut, LotView, Mark, MemberView, TogetherView, WatchRow};
 use serde::{Deserialize, Serialize};
 use signaldesk_domain::{
     DomainError,
@@ -12,13 +10,11 @@ use signaldesk_domain::{
     lots::Rates,
     market::{Instrument, Series, Symbol, Timeframe},
     rules::Rules,
-    scorecard,
     settings::Settings,
     signal::{Action, Proposal},
     sizing::Sizing,
     strategy::{Line, Plan, Stance, Strategy},
 };
-use std::collections::{HashMap, hash_map::Entry};
 
 /// Candles on a chart.
 const ON_CHART: usize = 500;
@@ -38,11 +34,6 @@ pub enum Tested<'a> {
 #[serde(rename_all = "snake_case")]
 pub enum Group {
     Watchlist(Timeframe),
-    /// All of the rotation's funds with a strategy, on their daily candles and with its costs. What the rotation says has no part
-    /// in it.
-    Funds,
-    /// The rotation itself, month by month. No strategy has a part in it.
-    Rotation,
 }
 
 /// What one backtest takes in place of the settings, to try something out. Nothing is saved.
@@ -67,9 +58,6 @@ pub struct Terms {
     /// The smallest lot of every instrument in the test that isn't a share. 0 is any size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub smallest_lot: Option<f64>,
-    /// How many funds the rotation holds at once.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hold: Option<usize>,
 }
 
 impl Terms {
@@ -77,8 +65,6 @@ impl Terms {
         settings.sizing = self.sizing.unwrap_or(settings.sizing);
         settings.funds = self.funds.unwrap_or(settings.funds);
         settings.strategy = self.built_in.unwrap_or(settings.strategy);
-        settings.rotation.hold = self.hold.unwrap_or(settings.rotation.hold);
-        settings.rotation.cost_bps = self.cost_bps.unwrap_or(settings.rotation.cost_bps);
         for Instrument { costs, short, lots, .. } in &mut settings.instruments {
             lots.smallest = self.smallest_lot.or(lots.smallest);
             *short = self.short.or(*short);
@@ -162,10 +148,11 @@ impl Desk {
         Ok(rows)
     }
 
+    /// With candles that are downloaded first if there are none of this length yet.
     pub fn chart(&self, symbol: &Symbol, timeframe: Timeframe) -> Result<ChartView, AppError> {
         let settings = self.settings()?;
         let instrument = settings.instrument(symbol)?;
-        let series = self.series(&settings, instrument, timeframe)?;
+        let series = self.series_or_download(&settings, instrument, timeframe)?;
         let plan = settings.plan(instrument);
         let (run, fault) = match self.run_code(plan, instrument, &series, timeframe) {
             Ok(run) => (run, None),
@@ -287,26 +274,10 @@ impl Desk {
     /// Several instruments in one account. One that can't take part is left out, with the reason.
     pub fn backtest_together(&self, group: Group, last: Option<usize>, tested: Tested, terms: &Terms) -> Result<TogetherView, AppError> {
         let settings = terms.over(self.settings()?)?;
-        let now = self.clock.now();
-        let (instruments, timeframe) = match group {
-            Group::Watchlist(timeframe) => (settings.instruments.clone(), timeframe),
-            Group::Funds => {
-                let funds = settings.rotation.symbols.iter().map(|s| {
-                    let mut fund = Self::fund(s, settings.rotation.cost_bps);
-                    fund.short = terms.short;
-                    fund.costs.financing_bps = terms.financing_bps.unwrap_or(fund.costs.financing_bps);
-                    fund
-                });
-                (funds.collect(), Timeframe::D1)
-            }
-            Group::Rotation => return self.backtest_rotation(settings, last),
-        };
+        let Group::Watchlist(timeframe) = group;
         let (mut ready, mut left_out) = (Vec::new(), Vec::new());
-        for instrument in &instruments {
-            let candles = || match group {
-                Group::Watchlist(_) => self.series_or_download(&settings, instrument, timeframe),
-                Group::Funds | Group::Rotation => Ok(self.fund_candles(&settings, &instrument.symbol, now)?),
-            };
+        for instrument in &settings.instruments {
+            let candles = || self.series_or_download(&settings, instrument, timeframe);
             match self.prepare(&settings, instrument, timeframe, tested, candles) {
                 Ok(one) => ready.push((instrument, one)),
                 Err(e) => left_out.push((instrument, e)),
@@ -316,14 +287,8 @@ impl Desk {
             let nothing = || AppError::NoData("the watchlist".into());
             return Err(left_out.into_iter().next().map_or_else(nothing, |(_, e)| e));
         }
-        let mut left_out: Vec<LeftOut> = left_out
-            .into_iter()
-            .map(|(instrument, e)| {
-                let empty = group == Group::Funds && matches!(e, AppError::Domain(DomainError::NotEnoughCandles { have: 0, .. }));
-                let why = if empty { "no candles yet: the Rotation screen gets them".into() } else { e.to_string() };
-                LeftOut { symbol: instrument.symbol.to_string(), why }
-            })
-            .collect();
+        let mut left_out: Vec<LeftOut> =
+            left_out.into_iter().map(|(instrument, e)| LeftOut { symbol: instrument.symbol.to_string(), why: e.to_string() }).collect();
         let members: Vec<_> = ready.iter().map(|(instrument, one)| one.member(instrument)).collect();
         let shared = backtest::together(&members, timeframe, last, &settings.sizing, &settings.funds);
         let mut taking_part = Vec::new();
@@ -335,9 +300,9 @@ impl Desk {
                 taking_part.push(MemberView { strategy: member.plan.name().to_owned(), part });
             }
         }
-        left_out.sort_by_key(|l| instruments.iter().position(|i| i.symbol.as_str() == l.symbol));
+        left_out.sort_by_key(|l| settings.instruments.iter().position(|i| i.symbol.as_str() == l.symbol));
         let one_for_all = (tested != Tested::Followed).then(|| members[0].plan);
-        let can_short = instruments.iter().any(Instrument::can_short);
+        let can_short = settings.instruments.iter().any(Instrument::can_short);
         Ok(TogetherView {
             strategy: one_for_all.map(|plan| plan.name().to_owned()),
             rule: one_for_all.map(|plan| plan.sentences(can_short, &settings.sizing)).unwrap_or_default(),
@@ -347,38 +312,8 @@ impl Desk {
             members: taking_part,
             left_out,
             in_use_pct: shared.in_use_pct,
-            months: Vec::new(),
             report: shared.report,
         })
-    }
-
-    pub fn scorecard(&self, horizon: usize) -> Result<ScorecardView, AppError> {
-        let settings = self.settings()?;
-        let journal = self.journal.read()?;
-        let mut data: HashMap<(Symbol, Timeframe), Series> = HashMap::new();
-        for signal in &journal {
-            let at = (signal.symbol.clone(), signal.timeframe);
-            if let Entry::Vacant(empty) = data.entry(at) {
-                // The same candles as on the chart. The class of one no longer watched isn't known.
-                empty.insert(match settings.instruments.iter().find(|i| i.symbol == signal.symbol) {
-                    Some(instrument) => self.stored(instrument, signal.timeframe)?,
-                    None => self.candles.load(&signal.symbol, signal.timeframe)?,
-                });
-            }
-        }
-        let horizon = horizon.clamp(1, 500);
-        let card = scorecard::score(&journal, &data, horizon);
-        let mut rows: Vec<JournalRow> = journal
-            .into_iter()
-            .filter(|s| s.review.is_some() && settings.instruments.iter().any(|i| i.symbol == s.symbol))
-            .map(|signal| {
-                let series = data.get(&(signal.symbol.clone(), signal.timeframe));
-                let after_pct = series.and_then(|series| scorecard::outcome(&signal, series, horizon));
-                JournalRow { signal, after_pct }
-            })
-            .collect();
-        rows.sort_by_key(|row| std::cmp::Reverse(row.signal.time));
-        Ok(ScorecardView { conclusive: card.conclusive(), card, rows })
     }
 }
 
@@ -469,25 +404,15 @@ mod tests {
 
     #[test]
     fn one_without_candles_is_left_out_and_says_why() {
-        let (desk, _) = desk(World::buying());
+        let (desk, world) = desk(World::buying());
+        world.close_metatrader(true);
         let rules = with_a_stop();
         let view = desk.backtest_together(Group::Watchlist(Timeframe::D1), None, Tested::Own(&rules), &Terms::default()).unwrap();
         assert_eq!((view.members.len(), view.left_out.len()), (1, 3));
-        assert_eq!(
-            (view.left_out[0].symbol.as_str(), view.left_out[0].why.as_str()),
-            ("MSFT", "no Twelve Data API key: add it in Settings")
-        );
+        assert_eq!((view.left_out[0].symbol.as_str(), view.left_out[0].why.as_str()), ("MSFT", "MetaTrader: it is closed"));
         // With nothing left the reason is an error.
-        let none = desk.backtest_together(Group::Funds, None, Tested::Own(&rules), &Terms::default());
-        assert!(matches!(none, Err(AppError::Domain(DomainError::NotEnoughCandles { have: 0, .. }))));
-    }
-
-    #[test]
-    fn the_rotations_funds_share_one_account_too() {
-        let (desk, _) = desk(World::sample());
-        let view = desk.backtest_together(Group::Funds, None, Tested::Own(&with_a_stop()), &Terms::default()).unwrap();
-        let funds = desk.settings().unwrap().rotation.symbols;
-        assert_eq!(view.members.iter().map(|m| m.part.symbol.clone()).collect::<Vec<_>>(), funds);
+        let none = desk.backtest_together(Group::Watchlist(Timeframe::H4), None, Tested::Own(&rules), &Terms::default());
+        assert!(none.unwrap_err().to_string().contains("it is closed"));
     }
 
     #[test]
@@ -526,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn every_ready_made_strategy_can_be_tested() {
+    fn every_kind_of_strategy_can_be_tested() {
         let (desk, _) = desk(World::sample());
         let timeframe = |rules: &Rules| if rules.fits(Timeframe::D1, AssetClass::Forex).is_ok() { Timeframe::D1 } else { Timeframe::M15 };
         let forex = Symbol::new("EUR/USD").unwrap();
@@ -549,29 +474,5 @@ mod tests {
         assert_eq!((shorts(None), shorts(Some(false))), (0, 0));
         assert!(shorts(Some(true)) > 0);
         assert_eq!(desk.settings().unwrap().instruments[0].short, None);
-    }
-
-    #[test]
-    fn the_rotations_funds_take_the_terms_too() {
-        let (desk, _) = desk(World::sample());
-        let rules = with_a_stop();
-        let total = |terms: Terms| {
-            let view = desk.backtest_together(Group::Funds, None, Tested::Own(&rules), &terms).unwrap();
-            view.report.stats.unwrap().total_return_pct
-        };
-        let usual = total(Terms::default());
-        assert!(total(Terms { cost_bps: Some(100.0), ..Terms::default() }) < usual);
-        assert!(total(Terms { financing_bps: Some(50.0), ..Terms::default() }) < usual);
-    }
-
-    #[test]
-    fn the_scorecard_lists_what_claude_reviewed() {
-        let (desk, _) = desk(World::buying());
-        desk.sign_in(&mut |_| {}).unwrap();
-        desk.analyse(Timeframe::D1, true).unwrap();
-        let view = desk.scorecard(0).unwrap();
-        assert_eq!((view.rows.len(), view.card.horizon, view.conclusive), (1, 1, false));
-        // The candle after the signal hasn't come yet.
-        assert_eq!(view.rows[0].after_pct, None);
     }
 }

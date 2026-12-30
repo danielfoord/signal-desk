@@ -5,12 +5,7 @@ use crate::{
     AppError, Desk,
     ports::{Connection, ToShow},
 };
-use signaldesk_domain::{
-    DomainError,
-    market::Symbol,
-    rules::{self, Rules},
-    session::Session,
-};
+use signaldesk_domain::{DomainError, market::Symbol, rules::Rules, session::Session};
 
 /// The parts of the history that the Backtest screen can choose.
 const SHOWN: [usize; 2] = [250, 750];
@@ -20,10 +15,10 @@ fn bad(why: String) -> AppError {
 }
 
 impl Desk {
-    /// One of the user's, or one that the app comes with.
+    /// One of the user's, by its name.
     pub fn strategy(&self, name: &str) -> Result<Rules, AppError> {
         let own = self.settings()?.strategies;
-        own.into_iter().chain(rules::presets()).find(|s| s.name == name).ok_or_else(|| bad(format!("no strategy is called {name:?}")))
+        own.into_iter().find(|s| s.name == name).ok_or_else(|| bad(format!("no strategy is called {name:?}")))
     }
 
     /// Keeps a strategy written in code. One that has the name already is only replaced if that was asked for, and is given back.
@@ -46,15 +41,12 @@ impl Desk {
         Ok(before)
     }
 
-    /// Has an instrument follow a strategy. None is the built-in rule. A ready-made one becomes one of the user's.
+    /// Has an instrument follow a strategy. None is the built-in rule.
     pub fn follow(&self, symbol: &Symbol, strategy: Option<&str>) -> Result<(), AppError> {
         let mut settings = self.settings()?;
         settings.instrument(symbol)?;
         if let Some(name) = strategy {
-            let rules = self.strategy(name)?;
-            if !settings.strategies.iter().any(|s| s.name == name) {
-                settings.strategies.push(rules);
-            }
+            self.strategy(name)?;
         }
         for i in settings.instruments.iter_mut().filter(|i| i.symbol == *symbol) {
             i.strategy = strategy.map(Into::into);
@@ -127,12 +119,11 @@ mod tests {
     #[test]
     fn an_instrument_follows_what_there_is_and_nothing_else() {
         let (desk, _) = desk(World::sample());
-        let ready_made = rules::presets().remove(0).name;
-        desk.follow(&symbol("AAPL"), Some(&ready_made)).unwrap();
+        desk.keep_code("Mine", &coded("LONG").code.unwrap(), None, false).unwrap();
+        desk.follow(&symbol("AAPL"), Some("Mine")).unwrap();
         let settings = desk.settings().unwrap();
-        assert_eq!(settings.strategies.len(), 1);
         let follows: Vec<_> = settings.instruments.iter().filter_map(|i| i.strategy.as_deref()).collect();
-        assert_eq!(follows, [ready_made.as_str()]);
+        assert_eq!(follows, ["Mine"]);
         assert!(desk.follow(&symbol("AAPL"), Some("Gone")).is_err());
         assert!(desk.follow(&symbol("TSLA"), None).is_err());
         assert_eq!(desk.settings().unwrap(), settings);

@@ -10,7 +10,7 @@
   <div class="problems" role="alert">
     <div class="text">
       {#if needsCredits}
-        <p><strong>Your Claude account has no API credits.</strong> Reviews, chat and news need them. Everything else works without.</p>
+        <p><strong>Your Claude account has no API credits.</strong> Reviews need them. Everything else works without.</p>
       {:else}
         {#each desk.problems as problem, i (i)}<p>{problem}</p>{/each}
       {/if}

@@ -6,7 +6,6 @@
 pub mod backtest;
 pub mod calendar;
 pub mod code;
-pub mod drawing;
 pub mod error;
 pub mod indicators;
 pub mod lots;
@@ -15,11 +14,8 @@ pub mod market;
 #[allow(clippy::needless_range_loop, clippy::too_many_arguments, clippy::manual_range_contains)]
 pub mod portable;
 pub mod review;
-pub mod rotation;
 pub mod rules;
 pub mod schedule;
-pub mod scorecard;
-pub mod sentiment;
 pub mod session;
 pub mod settings;
 pub mod signal;

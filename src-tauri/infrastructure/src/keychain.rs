@@ -57,7 +57,6 @@ impl Keychain {
 
 fn names(secret: Secret) -> (&'static str, &'static str) {
     match secret {
-        Secret::TwelveDataKey => ("twelve-data-key", "TWELVEDATA_API_KEY"),
         Secret::WebhookUrl => ("webhook-url", "WEBHOOK_URL"),
     }
 }
@@ -124,15 +123,16 @@ mod tests {
     }
 
     #[test]
-    fn each_secret_is_kept_apart_and_the_environment_wins() {
+    fn a_secret_is_kept_and_forgotten_and_the_environment_wins() {
+        let keychain = Keychain::new(Box::new(Memory::default()), |_| None);
+        assert_eq!(keychain.get(Secret::WebhookUrl).unwrap(), None);
+        keychain.set(Secret::WebhookUrl, Some("a")).unwrap();
+        assert_eq!(keychain.get(Secret::WebhookUrl).unwrap().as_deref(), Some("a"));
+        keychain.set(Secret::WebhookUrl, None).unwrap();
+        assert_eq!(keychain.get(Secret::WebhookUrl).unwrap(), None);
         let keychain = Keychain::new(Box::new(Memory::default()), |name| (name == "WEBHOOK_URL").then(|| "env".into()));
-        assert_eq!(keychain.get(Secret::TwelveDataKey).unwrap(), None);
-        keychain.set(Secret::TwelveDataKey, Some("a")).unwrap();
         keychain.set(Secret::WebhookUrl, Some("kept")).unwrap();
-        assert_eq!(keychain.get(Secret::TwelveDataKey).unwrap().as_deref(), Some("a"));
         assert_eq!(keychain.get(Secret::WebhookUrl).unwrap().as_deref(), Some("env"));
-        keychain.set(Secret::TwelveDataKey, None).unwrap();
-        assert_eq!(keychain.get(Secret::TwelveDataKey).unwrap(), None);
     }
 
     struct Counted(Arc<AtomicUsize>);
@@ -149,26 +149,24 @@ mod tests {
     }
 
     #[test]
-    fn the_system_is_asked_once_for_each_secret() {
+    fn the_system_is_asked_once() {
         let asked = Arc::new(AtomicUsize::new(0));
         let keychain = Keychain::new(Box::new(Counted(asked.clone())), |_| None);
         std::thread::scope(|s| {
             for _ in 0..8 {
-                s.spawn(|| assert_eq!(keychain.get(Secret::TwelveDataKey).unwrap().as_deref(), Some("a")));
+                s.spawn(|| assert_eq!(keychain.get(Secret::WebhookUrl).unwrap().as_deref(), Some("a")));
             }
         });
         assert_eq!(asked.load(Ordering::SeqCst), 1);
-        keychain.set(Secret::TwelveDataKey, Some("b")).unwrap();
-        assert_eq!(keychain.get(Secret::TwelveDataKey).unwrap().as_deref(), Some("b"));
+        keychain.set(Secret::WebhookUrl, Some("b")).unwrap();
+        assert_eq!(keychain.get(Secret::WebhookUrl).unwrap().as_deref(), Some("b"));
         assert_eq!(asked.load(Ordering::SeqCst), 1);
-        keychain.get(Secret::WebhookUrl).unwrap();
-        assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
     #[test]
     fn a_locked_keychain_says_so() {
         let keychain = Keychain::new(Box::new(Locked), |_| None);
-        assert_eq!(keychain.get(Secret::TwelveDataKey).unwrap_err().0, "keychain: locked");
-        assert!(keychain.set(Secret::TwelveDataKey, Some("a")).is_err());
+        assert_eq!(keychain.get(Secret::WebhookUrl).unwrap_err().0, "keychain: locked");
+        assert!(keychain.set(Secret::WebhookUrl, Some("a")).is_err());
     }
 }
