@@ -1,23 +1,21 @@
 <script lang="ts">
   import type { Desk } from "../lib/desk.svelte";
-  import { count, money, monthYear } from "../lib/format";
+  import { count, money } from "../lib/format";
   import { inputsOf } from "../lib/rules";
   import type * as T from "../lib/types";
   import NumberField from "./NumberField.svelte";
 
   // `costs` are those of the settings, unless each instrument has its own.
-  let { desk, rules, own, rotation, costs, result, instrument, tested, shortless, onchange, onedit, savecosts }: {
+  let { desk, rules, own, costs, result, instrument, tested, shortless, onchange, onedit, savecosts }: {
     desk: Desk;
     rules: T.Rules | null;
     own: boolean;
-    /** The rotation itself is tested, so only the money, its costs and how many funds it holds count. */
-    rotation: boolean;
     costs: Pick<T.Instrument, "cost_bps" | "financing_bps"> | null;
     /** The last test. */
     result: T.Backtest | T.Together | null;
     /** The only one tested. Null is several. */
     instrument: T.Instrument | null;
-    /** All of them, but for the rotation's funds, which are shares. */
+    /** All of them. */
     tested: T.Instrument[];
     /** Those tested that may not go short. */
     shortless: string[];
@@ -47,10 +45,8 @@
     sizing: trial.terms.sizing !== undefined,
     shorts: trial.terms.short !== undefined,
     lots: trial.terms.smallest_lot !== undefined,
-    rotation: trial.terms.hold !== undefined,
     costs: trial.terms.cost_bps !== undefined || trial.terms.financing_bps !== undefined,
   });
-  const followers = $derived(tried && !own ? settings.instruments.filter((i) => i.strategy === tried).map((i) => i.symbol) : []);
 
   const NUMBERS: [keyof T.Settings["strategy"], string][] = [["fast", "Fast average, bars"], ["slow", "Slow average, bars"], ["rsi_period", "RSI, bars"], ["rsi_max_long", "No new long above RSI"], ["rsi_min_short", "No new short below RSI"]];
   const FUNDS: [keyof T.Funds, string, string, number][] = [
@@ -61,7 +57,7 @@
     ["risk_pct", "risk", "Risk per trade", "What a position loses at its stop, of the account", 0.25],
     ["most_pct", "most", "Largest position", "What one position may be worth, of the account", 1],
     ["total_pct", "total", "Risk of all positions", "What all open positions together lose at their stops", 1],
-    ["leverage", "account", "Leverage", "How many times the account all positions together may be worth. 1 borrows nothing", 1],
+    ["leverage", "account", "Leverage", "How many times the account all positions together may be worth. 1 borrows nothing. UK brokers lend up to 30× on major currencies, 20× on gold and 5× on shares", 1],
   ];
   const signals = $derived((held ?? []).reduce((sum, h) => sum + h.signals, 0));
 
@@ -114,6 +110,13 @@
     const others = LIMITS.filter(([, l]) => l !== limit && most.by.includes(l)).map(([, , name]) => name);
     return `Raise ${others.join(" and ")} too: ${others.length > 1 ? "they stop" : "it stops"} trades at the same size.`;
   }
+  /** What a limit does in this test in a few words, and why. */
+  function noted(limit: T.Limit): [string, string] {
+    if (limit === "risk" && capped) return ["", ""];
+    const why = idle(limit);
+    if (why) return [limit === "account" && sizing.leverage > 1 && result!.reached.account_pct > 100 ? "Not reached" : "Does nothing here", why];
+    return does(limit) ? ["Sets the size", does(limit)] : ["", ""];
+  }
   /** About 6% a year for what is borrowed, over 252 trading days. */
   const INTEREST = 2.4;
   /** Instruments that borrow for nothing in this test, though something was borrowed. */
@@ -155,12 +158,6 @@
     else Object.assign(trial.terms, { [what]: next });
     onchange();
   }
-  function setHold(value: number) {
-    const hold = Math.max(1, Math.round(value));
-    if (hold === settings.rotation.hold) delete trial.terms.hold;
-    else trial.terms.hold = hold;
-    onchange();
-  }
   function setShort(value: string) {
     const usual = instrument ? (instrument.short ?? instrument.class !== "stock") : undefined;
     if (value === "" || (value === "on") === usual) delete trial.terms.short;
@@ -183,7 +180,6 @@
       delete trial.edited[tried];
       if (!tried) delete trial.terms.built_in;
     } else if (what === "shorts") delete trial.terms.short;
-    else if (what === "rotation") delete trial.terms.hold;
     else if (what === "lots") delete trial.terms.smallest_lot;
     else if (what !== "costs") delete trial.terms[what];
     else {
@@ -210,10 +206,6 @@
       const next = $state.snapshot(built_in);
       if (!(await desk.keep((settings) => (settings.strategy = next)))) return;
       delete trial.terms.built_in;
-    } else if (what === "rotation") {
-      const next = trial.terms.hold ?? settings.rotation.hold;
-      if (!(await desk.keep((settings) => (settings.rotation.hold = next)))) return;
-      delete trial.terms.hold;
     } else if (what === "shorts") {
       const next = trial.terms.short;
       if (!(await desk.keep((settings) => settings.instruments.forEach((i) => { if (i.symbol === instrument?.symbol) i.short = next; })))) return;
@@ -247,9 +239,9 @@
   </div>
 {/snippet}
 
-{#snippet field(name: string, hint: string, value: number | undefined, was: number | string | undefined, step: number, set: (value: number) => void)}
+{#snippet field(name: string, hint: string, value: number | undefined, was: number | string | undefined, step: number, set: (value: number) => void, [note, why] = ["", ""])}
   <label class="field" title={hint}>
-    <span>{name}{#if was !== undefined && value !== undefined && was !== value}<span class="muted was">was {was}</span>{/if}</span>
+    <span>{name}{#if was !== undefined && value !== undefined && was !== value}<span class="muted was">was {was}</span>{/if}{#if note}<span class="muted was" title={why}>{note}</span>{/if}</span>
     <NumberField label={name} {value} {step} usual={typeof was === "number" ? was : undefined} onchange={set} />
   </label>
 {/snippet}
@@ -259,18 +251,10 @@
   <div class="box">
     {#each FUNDS as [key, name, hint, step] (key)}{@render field(name, hint, funds[key], usual.funds[key], step, (value) => set("funds", key, value))}{/each}
   </div>
-  {#if rotation}
-  {@render head("Rotation", "rotation", true)}
-  <div class="box">
-    {@render field("Hold at once", "How many of the funds. Each gets an equal share of the account", trial.terms.hold ?? settings.rotation.hold, settings.rotation.hold, 1, setHold)}
-    <p class="muted does">Each fund gets 1/{trial.terms.hold ?? settings.rotation.hold} of the account. Risk, stops and shorts play no part here.</p>
-    <p class="muted does">Out of {settings.rotation.symbols.join(", ")}. The Rotation screen changes the list.</p>
-  </div>
-  {:else}
   {@render head("Strategy", "strategy", true)}
   <div class="box">
     {#if own}
-      <p class="muted">Each instrument follows its own. Choose one strategy above to change its numbers here.</p>
+      <p class="muted">Each follows its own.</p>
     {:else if rules}
       {#each inputs as input, i (input.id)}
         {#if input.part && input.part !== inputs[i - 1]?.part}<p class="muted part">{input.part}</p>{/if}
@@ -283,90 +267,69 @@
           {@render field(input.name, input.hint, input.value as number, before.get(input.id), input.step, (value) => onedit(input.at(value)))}
         {/if}
       {:else}
-        <p class="muted">Its code has no numbers to change here. Write one at the top as <code>const FAST = 20;</code> and it shows up.</p>
+        <p class="muted" title="Write one at the top of the code as const FAST = 20;">No numbers in its code.</p>
       {/each}
     {:else}
       {#each NUMBERS as [key, name] (key)}
         {@render field(name, "Of the built-in rule", built_in[key], usual.built_in[key], 1, (value) => set("built_in", key, value))}
       {/each}
     {/if}
-    {#if changed.strategy && followers.length}<p class="muted">{followers.join(", ")} {followers.length === 1 ? "follows" : "follow"} this strategy, so saving changes {followers.length === 1 ? "its" : "their"} signals too.</p>{/if}
   </div>
   {@render head("Position size", "sizing", true)}
   <div class="box">
     {#each LIMITS as [key, limit, name, hint, step] (key)}
-      {@render field(limit === "account" ? `${name} ×` : `${name} %`, hint, sizing[key], usual.sizing[key], step, (value) => set("sizing", key, value))}
+      {@render field(limit === "account" ? `${name} ×` : `${name} %`, hint, sizing[key], usual.sizing[key], step, (value) => set("sizing", key, value), noted(limit))}
       {#if limit === "risk" && capped}
-        <p class="does" role="status">
-          <strong>Capped.</strong>
-          {#if capped.asks <= OFFERED}
-            {capped.risk}% risk needs a position of about {capped.asks}%, but Largest position is {capped.most}%.
-            <button disabled={busy} onclick={() => set("sizing", "most_pct", capped.asks)}>Set Largest to {capped.asks}%</button>
-          {:else}
-            The stops are so close that {capped.risk}% risk needs {capped.asks > 100 ? "more than the whole account" : `about ${capped.asks}% of the account`} in one trade. Largest position stops it at {capped.most}%.
-          {/if}
-        </p>
-      {:else if idle(limit)}<p class="muted does"><strong>{limit === "account" && sizing.leverage > 1 && result!.reached.account_pct > 100 ? "Not reached." : "Does nothing here."}</strong> {idle(limit)}</p>
-      {:else if does(limit)}<p class="muted does">{does(limit)}</p>{/if}
-    {/each}
-    {#if signals}<p class="muted does">The smallest of the four sets the size of a trade.</p>{/if}
-    {#if sizing.leverage > 1 && (!result?.stats || result.reached.account_pct > 100)}
-      <p class="muted does">UK brokers lend up to 30× on major currencies, 20× on other currencies and gold, 10× on other commodities and 5× on shares. The test goes no further.</p>
-      {#if lost}<p class="does" role="status"><strong>The broker closed {lost} {lost === 1 ? "position" : "positions"}.</strong> The account was down to half the margin {lost === 1 ? "it" : "they"} needed.</p>{/if}
-      {#if free.length}
-        <p class="does" role="status">
-          <strong>Borrowing is free here, so these figures are too good.</strong> Overnight is 0 for {free.join(", ")}.
-          {#if costs}<button disabled={busy} onclick={() => setCost("financing_bps", INTEREST)}>Set Overnight to {INTEREST} bps</button>{:else}Set it under Costs.{/if}
+        <p class="does" role="status" title="{capped.risk}% risk needs a position of about {capped.asks}% of the account">
+          <strong>Capped by Largest position.</strong>
+          {#if capped.asks <= OFFERED}<button disabled={busy} onclick={() => set("sizing", "most_pct", capped.asks)}>Set Largest to {capped.asks}%</button>{/if}
         </p>
       {/if}
+    {/each}
+    {#if lost}<p class="does" role="status" title="The account was down to half the margin needed"><strong>The broker closed {lost} {lost === 1 ? "position" : "positions"}.</strong></p>{/if}
+    {#if sizing.leverage > 1 && free.length}
+      <p class="does" role="status" title="Overnight is 0 for {free.join(", ")}, so these figures are too good">
+        <strong>Borrowing is free here.</strong>
+        {#if costs}<button disabled={busy} onclick={() => setCost("financing_bps", INTEREST)}>Set Overnight to {INTEREST} bps</button>{/if}
+      </p>
     {/if}
-    {@render field("Default stop %", "For a position whose strategy gives it no stop, in percent of the price. The app closes it at a close that far against it, in signals too. 0 is none", sizing.stop_pct, usual.sizing.stop_pct, 0.5, (value) => set("sizing", "stop_pct", value))}
-    {#if unsized}<p class="does" role="status"><strong>These do nothing in this test.</strong> Its positions have no stop, and without one there is nothing to work out a size from. Set the default stop above 0.</p>
-    {:else if lent}<p class="muted does">Used for {lent === signals ? "every trade" : `${lent} of ${signals} trades`}: the strategy gives {lent === 1 ? "it" : "them"} no stop.</p>
-    {:else if signals}<p class="muted does">Not used: the strategy sets its own stops.</p>{/if}
+    {@render field("Default stop %", "For a position whose strategy gives it no stop, in percent of the price. The app closes it at a close that far against it, in signals too. 0 is none", sizing.stop_pct, usual.sizing.stop_pct, 0.5, (value) => set("sizing", "stop_pct", value), signals && !lent && !unsized ? ["Does nothing here", "The strategy sets its own stops"] : undefined)}
+    {#if unsized}<p class="does" role="status"><strong>No stop, so no size.</strong> Set this above 0.</p>{/if}
   </div>
-  {@render head("Lots", "lots", instrument !== null && lotted.length > 0)}
+  {#if lotted.length}
+  {@render head("Lots", "lots", instrument !== null)}
   <div class="box">
     {@render field("Smallest lot", "Positions are rounded down to a multiple of it, and one that comes to less isn’t opened. 0 is any size", trial.terms.smallest_lot, usualLot, 0.01, setLot)}
-    {#if !lotted.length}<p class="muted does">Shares are traded in any size, so this does nothing here.</p>{/if}
-    {#each unknown as i (i.symbol)}<p class="does" role="status"><strong>{i.symbol} is tested in any size.</strong> Brokers differ on how many units a lot of it has. Say so in Settings, under Instruments.</p>{/each}
+    {#each unknown as i (i.symbol)}<p class="does" role="status"><strong>{i.symbol}: set Units in a lot in Settings.</strong></p>{/each}
     {#each result?.too_small ?? [] as t (t.symbol)}
-      <p class="does" role="status">
-        <strong>{instrument ? `${t.signals} of ${signals} signals` : `${t.symbol}: ${t.signals} ${t.signals === 1 ? "signal" : "signals"}`} came to less than a lot, so nothing was opened.</strong>
-        Typically {money(t.allowed)} was allowed, and the smallest lot was worth {money(t.worth)}. {takes(t)}
+      <p class="does" role="status" title="Typically {money(t.allowed)} was allowed, and the smallest lot was worth {money(t.worth)}. {takes(t)}">
+        <strong>{instrument ? `${t.signals} of ${signals} signals` : `${t.symbol}: ${t.signals} ${t.signals === 1 ? "signal" : "signals"}`} came to less than a lot.</strong>
       </p>
     {/each}
-    {#each lotted.length ? (result?.lots ?? []) : [] as l (l.symbol)}
-      <p class="muted does">{count(l.smallest)} lots of {l.symbol} are {count(l.units)} {l.units === 1 ? "unit" : "units"}, worth {money(l.worth)} at the last price{l.currency === "GBP" ? "" : `, with £1 at ${count(l.rate)} ${l.currency}`}.
-        {#if l.first_rate && result?.curve[0] && result.curve[0].time < l.first_rate}Rates start in {monthYear(l.first_rate)}: before that, the first one counts.{/if}</p>
-    {/each}
+    {#each result?.lots ?? [] as l (l.symbol)}<p class="muted does">{count(l.smallest)} lots of {l.symbol} = {count(l.units)} {l.units === 1 ? "unit" : "units"}, {money(l.worth)}</p>{/each}
   </div>
+  {/if}
   {@render head("Shorts", "shorts", instrument !== null)}
   <div class="box">
     <label class="field" title="Whether the test may open shorts. What borrowing shares costs isn't counted: add it under Overnight">
-      <span>Allow shorts</span>
-      <select value={trial.terms.short === undefined && !instrument ? "" : shortless.length ? "off" : "on"} onchange={(e) => setShort(e.currentTarget.value)}>
+      <span>Allow shorts{#if result && !result.goes_short}<span class="muted was">Does nothing here</span>{/if}</span>
+      <select aria-label="Allow shorts" value={trial.terms.short === undefined && !instrument ? "" : shortless.length ? "off" : "on"} onchange={(e) => setShort(e.currentTarget.value)}>
         {#if !instrument}<option value="">As in Settings</option>{/if}
         <option value="on">{instrument ? "On" : "On for all"}</option>
         <option value="off">{instrument ? "Off" : "Off for all"}</option>
       </select>
     </label>
-    {#if result && !result.goes_short}<p class="does" role="status"><strong>No shorts to test.</strong> {own ? "None of these strategies ever goes" : "This strategy never goes"} short.</p>
-    {:else if result && shortless.length}<p class="does" role="status">Off for {shortless.join(", ")}, so shorts are left out there.</p>{/if}
   </div>
-  {/if}
   {@render head("Costs", "costs", savecosts !== null)}
   <div class="box">
-    <p class="muted part">{costs ? "Grey is the usual cost." : "Each instrument has its own."} A number you set stays for whatever you test.</p>
-    {#each COSTS.filter(([key]) => !rotation || key === "cost_bps") as [key, name, hint] (key)}{@render field(name, hint, trial.terms[key], costs?.[key], key === "cost_bps" ? 1 : 0.1, (value) => setCost(key, value))}{/each}
+    {#each COSTS as [key, name, hint] (key)}{@render field(name, hint, trial.terms[key], costs?.[key], key === "cost_bps" ? 1 : 0.1, (value) => setCost(key, value))}{/each}
   </div>
-  <p class="muted note">Changes count for this test only, until you save them.</p>
 </aside>
 
 <style>
   aside { width: 248px; flex: none; overflow: auto; background: var(--surface); border-right: 1px solid var(--line); }
   .box { padding: 6px 10px; }
-  .field { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; }
+  .field { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; padding: 2px 0; }
   .field > span { min-width: 0; overflow-wrap: anywhere; }
   .field :global(input) { width: 78px; flex: none; }
   .tall { display: block; padding: 4px 0; }
@@ -377,6 +340,5 @@
   .does strong { color: var(--ink); }
   .part { margin: 8px 0 4px; }
   .do { display: flex; gap: 10px; }
-  .note { padding: 0 10px; }
   @media (max-width: 1250px) { aside { width: 212px; } }
 </style>

@@ -397,25 +397,25 @@ pub fn together(members: &[Member], timeframe: Timeframe, last: Option<usize>, s
 
 /// What came of a simulation, before it is put into figures.
 #[derive(Default)]
-pub(crate) struct Outcome {
-    pub(crate) returns: Vec<f64>,
-    pub(crate) trades: Vec<Trade>,
-    pub(crate) curve: Vec<Point>,
-    pub(crate) balance: Vec<Balance>,
+struct Outcome {
+    returns: Vec<f64>,
+    trades: Vec<Trade>,
+    curve: Vec<Point>,
+    balance: Vec<Balance>,
     /// What the account became for each 1 in it from the start.
-    pub(crate) growth: f64,
-    pub(crate) hold_pct: f64,
-    pub(crate) hold_returns: Vec<f64>,
-    pub(crate) hold_drawdown: f64,
-    pub(crate) max_drawdown: f64,
+    growth: f64,
+    hold_pct: f64,
+    hold_returns: Vec<f64>,
+    hold_drawdown: f64,
+    max_drawdown: f64,
     /// Steps with a position open.
-    pub(crate) held: usize,
-    pub(crate) in_use_pct: f64,
-    pub(crate) most_leverage: f64,
-    pub(crate) held_back: BTreeMap<Vec<Limit>, Vec<f64>>,
-    pub(crate) default_stops: usize,
-    pub(crate) too_small: Vec<TooSmall>,
-    pub(crate) reached: Reached,
+    held: usize,
+    in_use_pct: f64,
+    most_leverage: f64,
+    held_back: BTreeMap<Vec<Limit>, Vec<f64>>,
+    default_stops: usize,
+    too_small: Vec<TooSmall>,
+    reached: Reached,
 }
 
 fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds: &Funds) -> Outcome {
@@ -631,7 +631,7 @@ fn open_pct(runners: &[Runner], worth: f64) -> f64 {
 
 impl Outcome {
     /// `per_year` turns the number of steps into how many of them make a year.
-    pub(crate) fn report(self, per_year: impl Fn(f64) -> f64) -> Report {
+    fn report(self, per_year: impl Fn(f64) -> f64) -> Report {
         let Self {
             returns,
             trades,
@@ -704,7 +704,7 @@ fn spread(returns: &[f64]) -> (f64, f64) {
     (mean, (returns.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / n).sqrt())
 }
 
-pub(crate) fn yearly_pct(equity: f64, years: f64) -> f64 {
+fn yearly_pct(equity: f64, years: f64) -> f64 {
     if years >= 1.0 / 12.0 && equity > 0.0 { (equity.powf(1.0 / years) - 1.0) * 100.0 } else { 0.0 }
 }
 

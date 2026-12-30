@@ -149,7 +149,7 @@ fn an_exported_strategy_decides_as_the_backtest_does() {
         list(bars.iter().map(|b| b.volume as i64)),
     );
     let when = |left, is, right| Condition { left, is, right };
-    // What none of the ready-made ones uses.
+    // What none of the presets uses.
     let blocks = Rules {
         name: "Order blocks".into(),
         open_long: vec![when(Low, Below, BuyBlockTop { period: 20 }), when(Close, Above, VwapFromLow { period: 50 })],

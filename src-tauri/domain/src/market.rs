@@ -214,6 +214,27 @@ impl Candle {
         self.time + timeframe.duration() <= now
     }
 
+    /// What the prices of `before`, the same candle as it was stored earlier, are to be multiplied by since the share was split.
+    /// None if it wasn't. A split moves every price of the candle alike and by at least a sixth; a wrong price moves alone.
+    fn split_since(&self, before: &Self) -> Option<f64> {
+        let ratio = self.close / before.close;
+        let alike = [(self.open, before.open), (self.high, before.high), (self.low, before.low)]
+            .into_iter()
+            .all(|(now, then)| (now / then / ratio - 1.0).abs() < 0.02);
+        (alike && ratio.max(1.0 / ratio) > 1.19).then_some(ratio)
+    }
+
+    fn times(self, ratio: f64) -> Self {
+        Self {
+            open: self.open * ratio,
+            high: self.high * ratio,
+            low: self.low * ratio,
+            close: self.close * ratio,
+            volume: self.volume / ratio,
+            ..self
+        }
+    }
+
     /// Whether forex and commodities were closed for the whole candle: from Friday 17:00 to Sunday 17:00 in New York.
     /// A daily candle has only a date, so it goes by that. No weekly one is closed throughout.
     fn is_of_a_weekend(&self, timeframe: Timeframe) -> bool {
@@ -241,6 +262,37 @@ impl Series {
         candles.sort_by_key(|c| c.time);
         candles.dedup_by_key(|c| c.time);
         Self(candles)
+    }
+
+    /// Together with the `older` candles that this one lacks. Where both have one, this one's counts. After a split a source gives
+    /// a share's whole history in the new prices, so what only the older one has is brought to them.
+    pub fn with_older(self, older: Self) -> Self {
+        let split = self.0.iter().find_map(|new| Some((new, older.at(new.time)?))).and_then(|(new, before)| new.split_since(before));
+        let mut all = self.0;
+        // Of two at the same time the first stays.
+        all.extend(older.0.into_iter().map(|c| split.map_or(c, |ratio| c.times(ratio))));
+        Self::new(all)
+    }
+
+    fn at(&self, time: NaiveDateTime) -> Option<&Candle> {
+        self.0.binary_search_by_key(&time, |c| c.time).ok().map(|at| &self.0[at])
+    }
+
+    /// With the candles of another source from before the first of these, so that a change of source shortens no history. As they are
+    /// where the two don't open at the same times.
+    pub fn continuing(self, other: Self) -> Self {
+        let Some(first) = self.0.first().filter(|_| self.opens_with(&other)).map(|c| c.time) else { return self };
+        let all = self.clone().with_older(other);
+        Self(all.0.into_iter().filter(|c| c.time < first || self.at(c.time).is_some()).collect())
+    }
+
+    /// Whether the candles of another source open when these do, as far as both go back. Only then can the two be one series: candles
+    /// of four hours open at other times in New York than in London.
+    fn opens_with(&self, other: &Self) -> bool {
+        let (Some(first), Some(last)) = (self.0.first(), self.0.last()) else { return false };
+        let both: Vec<_> = other.0.iter().filter(|c| (first.time..=last.time).contains(&c.time)).collect();
+        // Each source lacks a few of its own.
+        !both.is_empty() && both.iter().filter(|c| self.at(c.time).is_some()).count() * 10 >= both.len() * 9
     }
 
     /// Only those that had closed by `now`.
@@ -274,10 +326,6 @@ impl Series {
 
     pub fn last(&self) -> Option<&Candle> {
         self.0.last()
-    }
-
-    pub fn index_of(&self, time: NaiveDateTime) -> Option<usize> {
-        self.0.binary_search_by_key(&time, |c| c.time).ok()
     }
 }
 
@@ -340,9 +388,63 @@ mod tests {
         candles.push(candles[0]);
         let s = Series::new(candles);
         assert_eq!(s.len(), 3);
-        assert_eq!(s.index_of(day(1)), Some(1));
         assert_eq!(s.clone().closed(Timeframe::D1, day(2)).len(), 2);
         assert_eq!(s.closed(Timeframe::D1, day(3)).len(), 3);
+    }
+
+    #[test]
+    fn fetching_again_keeps_the_older_candles() {
+        let all = wave(100);
+        let part = |from: usize, to: usize| Series::new(all.candles()[from..to].to_vec());
+        assert_eq!(part(60, 100).with_older(part(0, 70)), all);
+        // Whichever way round, with a hole between them, and with nothing on one side.
+        assert_eq!(part(0, 70).with_older(part(60, 100)), all);
+        assert_eq!(part(60, 100).with_older(part(0, 40)).len(), 80);
+        assert_eq!(all.clone().with_older(Series::default()), all);
+        assert_eq!(Series::default().with_older(all.clone()), all);
+        // The newer one is right about a candle that both have, and one wrong price is no split.
+        let mut wrong = all.candles()[..70].to_vec();
+        wrong[60].close *= 0.5;
+        wrong[60].low *= 0.5;
+        assert_eq!(part(60, 100).with_older(Series::new(wrong)), all);
+    }
+
+    #[test]
+    fn another_source_adds_only_what_came_before_and_only_when_both_open_at_the_same_times() {
+        let all = wave(100);
+        let part = |from: usize, to: usize| Series::new(all.candles()[from..to].to_vec());
+        assert_eq!(part(60, 100).continuing(part(0, 80)), all);
+        // A hole after the first stays one.
+        let holed = Series::new(all.candles()[60..].iter().filter(|c| c.time != day(70)).copied().collect());
+        let joined = holed.continuing(part(0, 80));
+        assert_eq!((joined.len(), joined.at(day(70))), (99, None));
+        let moved = part(0, 80).candles().iter().map(|c| Candle { time: c.time + TimeDelta::hours(2), ..*c }).collect();
+        assert_eq!(part(60, 100).continuing(Series::new(moved)), part(60, 100));
+        // Without a candle in common nobody can tell.
+        assert_eq!(part(60, 100).continuing(part(0, 40)), part(60, 100));
+        assert_eq!(all.clone().continuing(Series::default()), all);
+        assert!(Series::default().continuing(all).is_empty());
+    }
+
+    #[test]
+    fn a_share_that_was_split_keeps_its_history_in_todays_prices() {
+        let today: Vec<_> = wave(100).candles().iter().map(|c| c.with_volume(1000.0)).collect();
+        // As they were stored before each share became four, before three became two, and before ten became one.
+        for ratio in [0.25, 2.0 / 3.0, 10.0] {
+            let before = Series::new(today[..70].iter().map(|c| c.times(1.0 / ratio)).collect());
+            let joined = Series::new(today[60..].to_vec()).with_older(before);
+            assert_eq!(joined.len(), 100);
+            for (is, should) in joined.candles().iter().zip(&today) {
+                assert_eq!(is.time, should.time);
+                for (is, should) in [(is.open, should.open), (is.close, should.close), (is.volume, should.volume)] {
+                    assert!((is / should - 1.0).abs() < 1e-9, "{ratio}: {is} instead of {should}");
+                }
+            }
+        }
+        // A dividend that a source takes off the older prices is far less than that.
+        let before = Series::new(today[..70].iter().map(|c| c.times(1.05)).collect());
+        let joined = Series::new(today[60..].to_vec()).with_older(before.clone());
+        assert_eq!(joined.candles()[..60], before.candles()[..60]);
     }
 
     #[test]

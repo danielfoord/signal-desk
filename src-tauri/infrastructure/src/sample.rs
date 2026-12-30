@@ -1,4 +1,4 @@
-//! Made-up candles for trying the app without a data key. The same symbol always gives the same ones.
+//! Made-up candles for trying the app without MetaTrader. The same symbol always gives the same ones.
 
 use chrono::{Datelike, NaiveDateTime, NaiveTime, TimeDelta, Weekday};
 use signaldesk_application::ports::SampleData;

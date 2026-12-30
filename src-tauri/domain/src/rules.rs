@@ -473,10 +473,13 @@ impl Rules {
             || says(&["previous_high", "previous_low"])
             || self.day_trade
             || self.operands().any(|o| matches!(o, Operand::PreviousHigh | Operand::PreviousLow));
-        if range && (!by_the_day || bar <= 60) {
-            return Ok(());
+        if !range {
+            return Err(DomainError::Unfit("this strategy follows the trading day, so it needs shorter candles: use 15m or less"));
         }
-        Err(DomainError::Unfit("this strategy follows the trading day, so it needs shorter candles: use 15m or less"))
+        if by_the_day && bar > 60 {
+            return Err(DomainError::Unfit("this strategy follows the trading day, so it needs shorter candles: use 1H or less"));
+        }
+        Ok(())
     }
 
     pub fn table(&self) -> Table {
@@ -563,7 +566,7 @@ impl Rules {
     }
 }
 
-/// Strategies to start from.
+/// Some of every kind, for the tests of each layer. The app doesn't offer them.
 pub fn presets() -> Vec<Rules> {
     use Comparison::{Above, Below, CrossesAbove, CrossesBelow};
     use Operand::*;
@@ -956,7 +959,8 @@ mod tests {
         assert!([Timeframe::H1, Timeframe::D1].iter().all(|t| orb.fits(*t, stock).is_err()));
         assert!(simple().fits(Timeframe::W1, stock).is_ok());
         let before = Rules { open_long: when(Close, Above, PreviousHigh), ..simple() };
-        assert!(before.fits(Timeframe::H1, stock).is_ok() && before.fits(Timeframe::H4, stock).is_err());
+        assert!(before.fits(Timeframe::H1, stock).is_ok());
+        assert!(before.fits(Timeframe::H4, stock).unwrap_err().to_string().contains("use 1H or less"));
         // US stocks don't trade when London opens.
         let london = presets().into_iter().find(|p| p.session == Session::London).unwrap();
         assert!(london.fits(Timeframe::M15, forex).is_ok() && london.fits(Timeframe::M15, stock).is_err());
@@ -964,7 +968,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ready_made_ones_make_sense() {
+    fn the_ones_for_tests_make_sense() {
         assert_eq!(presets().len(), 10);
         assert!(presets().iter().all(|p| p.validate().is_ok()));
     }

@@ -6,42 +6,44 @@ use crate::{
     calendar::NewsGuard,
     lots::Lots,
     market::{AssetClass, Costs, Instrument, Symbol, Timeframe},
-    rotation::Rotation,
     rules::Rules,
     sizing::Sizing,
     strategy::{Plan, Strategy},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
-    /// The Claude model that reviews signals and draws.
+    /// The Claude model that reviews signals and writes strategies.
     pub model: String,
     pub timeframe: Timeframe,
-    /// Candles to download.
-    pub history: usize,
+    /// How many candles to get, which older versions asked. It is read and forgotten: MetaTrader gives all it has.
+    #[serde(skip_serializing)]
+    pub history: IgnoredAny,
     /// Look again after each candle closes, while the app is open.
     pub auto_run: bool,
     /// Tell the desktop about a buy or a sell.
     pub notify: bool,
-    /// Show made-up prices, to try the app without keys. Nothing is journalled.
+    /// Show made-up prices, to try the app without MetaTrader. Nothing is journalled.
     pub sample_data: bool,
     /// Blackouts around scheduled news.
     pub news_guard: NewsGuard,
-    /// Let Claude read the news before it reviews a new position.
-    pub news_in_review: bool,
     /// The numbers of the built-in rule.
     pub strategy: Strategy,
     /// How big a position may be.
     pub sizing: Sizing,
     /// The money a backtest is made with.
     pub funds: Funds,
-    pub rotation: Rotation,
     /// The user's own.
     pub strategies: Vec<Rules>,
     pub instruments: Vec<Instrument>,
+    /// What older versions had. It is read and forgotten, so that their files still open.
+    #[serde(skip_serializing)]
+    pub rotation: IgnoredAny,
+    #[serde(skip_serializing)]
+    pub news_in_review: IgnoredAny,
 }
 
 impl Default for Settings {
@@ -57,16 +59,14 @@ impl Default for Settings {
         Self {
             model: "claude-sonnet-5-6".into(),
             timeframe: Timeframe::D1,
-            history: 1500,
+            history: IgnoredAny,
             auto_run: false,
             notify: true,
             sample_data: false,
             news_guard: NewsGuard::default(),
-            news_in_review: true,
             strategy: Strategy::default(),
             sizing: Sizing::default(),
             funds: Funds::default(),
-            rotation: Rotation::default(),
             strategies: Vec::new(),
             instruments: vec![
                 instrument("AAPL", AssetClass::Stock, 10.0, 0.0),
@@ -74,6 +74,8 @@ impl Default for Settings {
                 instrument("EUR/USD", AssetClass::Forex, 1.5, 0.8),
                 instrument("XAU/USD", AssetClass::Commodity, 3.0, 1.5),
             ],
+            rotation: IgnoredAny,
+            news_in_review: IgnoredAny,
         }
     }
 }
@@ -84,7 +86,6 @@ impl Settings {
         self.strategy.validate()?;
         self.sizing.validate()?;
         self.funds.validate()?;
-        self.rotation.validate()?;
         if self.model.trim().is_empty() {
             return fail("name a Claude model");
         }
@@ -94,10 +95,6 @@ impl Settings {
             if !names.insert(rules.name.as_str()) {
                 return fail(&format!("two strategies are called {}", rules.name));
             }
-        }
-        let longest = self.strategies.iter().map(Rules::warm_up).fold(self.strategy.warm_up(), usize::max);
-        if !(longest + 1..=5000).contains(&self.history) {
-            return fail(&format!("the strategies need more than {longest} candles of history, and at most 5000 can be kept"));
         }
         if self.news_guard.minutes_before > 1440 || self.news_guard.minutes_after > 1440 {
             return fail("a blackout reaches at most a day either side");
@@ -155,7 +152,7 @@ mod tests {
         unknown.instruments[1].strategy = Some("Gone".into());
         let twice = Settings { strategies: vec![rules.clone(), rules.clone()], ..settings.clone() };
         let bad = Settings { strategies: vec![Rules { stop_pct: 0.0, ..rules }], ..settings.clone() };
-        for bad in [unknown, twice, bad, Settings { history: 200, ..settings }] {
+        for bad in [unknown, twice, bad] {
             assert!(bad.validate().is_err(), "{bad:?}");
         }
     }
@@ -185,8 +182,6 @@ mod tests {
         let slow = Strategy { slow: 0, ..good.strategy };
         for bad in [
             Settings { model: " ".into(), ..good.clone() },
-            Settings { history: 50, ..good.clone() },
-            Settings { history: 5001, ..good.clone() },
             Settings { strategy: slow, ..good.clone() },
             twice,
             dear,

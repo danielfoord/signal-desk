@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { Desk } from "./desk.svelte";
-import { fakeApi } from "./fake";
-import { gained, money, roughly, span, headline, percent, price, sparkline, utc } from "./format";
+import { breakout, fakeApi } from "./fake";
+import { gained, money, roughly, span, headline, percent, price, sparkline, utc, tooLong } from "./format";
 import { same, withChanges } from "./merge";
-import { overlays } from "./overlays";
-import type { ChartView, Settings, Signal } from "./types";
+import type { ChartView, Rules, Settings, Signal } from "./types";
 
 describe("format", () => {
   it("shows prices and changes", () => {
@@ -38,20 +37,6 @@ describe("format", () => {
   });
 });
 
-describe("overlays", () => {
-  it("turns drawings into lines, segments and markers", () => {
-    const drawn = overlays([
-      { kind: "level", label: "a", price: 1 },
-      { kind: "zone", label: "b", low: 1, high: 2 },
-      { kind: "marker", label: "c", at: "2026-01-01T00:00:00", price: 3 },
-      { kind: "trendline", label: "d", from: "2026-01-03T00:00:00", from_price: 3, to: "2026-01-01T00:00:00", to_price: 1 },
-      { kind: "trendline", label: "e", from: "2026-01-01T00:00:00", from_price: 1, to: "2026-01-01T00:00:00", to_price: 2 },
-    ]);
-    expect([drawn.lines.length, drawn.markers.length, drawn.segments.length]).toEqual([3, 1, 1]);
-    expect(drawn.segments[0]!.points[0].value).toBe(1);
-  });
-});
-
 describe("desk", () => {
   const ready = async () => {
     const api = fakeApi();
@@ -63,15 +48,6 @@ describe("desk", () => {
   it("opens on the first instrument", async () => {
     const { desk } = await ready();
     expect([desk.symbol, desk.chart?.symbol, desk.problems]).toEqual(["AAPL", "AAPL", []]);
-  });
-
-  it("keeps talk and drawings with their chart", async () => {
-    const { desk } = await ready();
-    await desk.ask("levels?");
-    await desk.ask("   ");
-    expect([desk.turns.length, desk.drawings.length]).toEqual([1, 1]);
-    await desk.show("EUR/USD", "1day");
-    expect([desk.turns.length, desk.drawings.length]).toEqual([0, 0]);
   });
 
   it("drops the answer for a chart that is no longer shown", async () => {
@@ -99,10 +75,8 @@ describe("desk", () => {
     expect([desk.timeframe, desk.chart?.timeframe]).toEqual(["4h", "4h"]);
   });
 
-  it("reads the news and reports what goes wrong", async () => {
+  it("reports what goes wrong", async () => {
     const { api, desk } = await ready();
-    await desk.readNews(false);
-    expect(desk.sentiment?.mood).toBe("bullish");
     api.fetchAndAnalyse = async () => ({ report: [], problems: [{ about: "AAPL", message: "no" }] });
     await desk.fetchAndAnalyse();
     expect(desk.problems).toEqual(["AAPL: no"]);
@@ -115,7 +89,7 @@ describe("desk", () => {
 describe("settings that two programs change", () => {
   const load = async (): Promise<Settings> => {
     const api = fakeApi();
-    return { ...(await api.settings()), strategies: [(await api.presets())[0]!] };
+    return { ...(await api.settings()), strategies: [structuredClone(breakout)] };
   };
   const changed = (settings: Settings, edit: (copy: Settings) => void) => {
     const copy = structuredClone(settings);
@@ -152,4 +126,13 @@ describe("settings that two programs change", () => {
     expect(same({ a: 1, b: { c: 2, d: 3 } }, { b: { d: 3, c: 2 }, a: 1 })).toBe(true);
     expect(same([1, 2], [2, 1])).toBe(false);
   });
+});
+
+it("takes a strategy by the trading day on hourly candles only if it is code", () => {
+  const of = (rules: object) => ({ name: "A", day_trade: false, ...rules }) as Rules;
+  const code = of({ code: "if session_minutes == 0 { return LONG; }" });
+  expect([30, 60, 240].map((minutes) => tooLong(code, minutes))).toEqual([false, false, true]);
+  expect([30, 60].map((minutes) => tooLong(of({ day_trade: true }), minutes))).toEqual([false, true]);
+  expect(tooLong(of({ code: "return if new_day { FLAT } else { LONG };" }), 1440)).toBe(false);
+  expect(tooLong(of({}), 1440) || tooLong(null, 1440)).toBe(false);
 });

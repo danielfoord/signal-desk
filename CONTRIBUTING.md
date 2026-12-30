@@ -6,6 +6,27 @@
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org): the next version and the release
 notes come from them. **The notes are published where anyone can read them.**
 
+## The service in MetaTrader
+
+`mql5/Services/SignalDesk.mq5` gives the app its candles. The app contains it compiled, as `SignalDesk.ex5`, and only MetaEditor can
+do that. After a change to the source:
+
+1. Compile it: F7 in MetaEditor, with no errors and no warnings. On macOS it also works from a terminal, with the Wine that is in
+   MetaTrader's app:
+
+   ```sh
+   export WINEPREFIX="$HOME/Library/Application Support/net.metaquotes.wine.metatrader5"
+   repo="$PWD"
+   cd "$WINEPREFIX/drive_c/Program Files/MetaTrader 5"
+   "/Applications/MetaTrader 5.app/Contents/SharedSupport/wine/bin/wine" MetaEditor64.exe /portable \
+     "/compile:Z:$repo/mql5/Services/SignalDesk.mq5" "/log:Z:$repo/compile.log"
+   ```
+
+2. Write the new checksum: `shasum -a 256 mql5/Services/SignalDesk.mq5 | cut -d ' ' -f 1 > mql5/Services/SignalDesk.sha256`
+3. Commit the three files together. A test fails if they don't belong together.
+
+If what the files say to each other changes, raise `VERSION` in the source and in `src-tauri/infrastructure/src/metatrader.rs`.
+
 ## Releasing
 
 Once, before the first release:
