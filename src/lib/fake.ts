@@ -198,6 +198,8 @@ export function fakeApi(now = Date.now()): Api {
     };
   };
 
+  let connection: T.Connection = { state: "no", command: "claude mcp add --scope user signaldesk -- /Applications/SignalDesk.app/Contents/MacOS/SignalDesk mcp" };
+
   return {
     settings: async () => structuredClone(settings),
     saveSettings: async (next) => {
@@ -220,6 +222,8 @@ export function fakeApi(now = Date.now()): Api {
     signOut: async () => {
       signedIn = false;
     },
+    claudeCode: async () => connection,
+    connectClaudeCode: async (on) => (connection = { ...connection, state: on ? "yes" : "no" }),
     fetchAndAnalyse: async () => ({ report: [], problems: [] }),
     watchlist: async () =>
       settings.instruments.map((i, n) => ({

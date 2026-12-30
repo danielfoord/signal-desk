@@ -56,6 +56,7 @@ struct State {
     fail_sentiment: bool,
     reviewed_with_news: bool,
     to_show: Option<ToShow>,
+    connected: bool,
 }
 
 impl Default for State {
@@ -91,6 +92,7 @@ impl Default for State {
             fail_sentiment: false,
             reviewed_with_news: false,
             to_show: None,
+            connected: false,
         }
     }
 }
@@ -500,6 +502,21 @@ impl CandleStore for Rates {
     }
 }
 
+impl Tools for World {
+    fn connection(&self) -> Result<Connection, PortError> {
+        let state = if self.0.lock().unwrap().connected { Connected::Yes } else { Connected::No };
+        Ok(Connection { state, command: "claude mcp add".into() })
+    }
+    fn connect(&self) -> Result<(), PortError> {
+        self.0.lock().unwrap().connected = true;
+        Ok(())
+    }
+    fn disconnect(&self) -> Result<(), PortError> {
+        self.0.lock().unwrap().connected = false;
+        Ok(())
+    }
+}
+
 impl Requests for World {
     fn leave(&self, test: &ToShow) -> Result<(), PortError> {
         self.0.lock().unwrap().to_show = Some(test.clone());
@@ -557,6 +574,7 @@ pub fn desk(world: World) -> (Desk, World) {
         exporter: Box::new(world.clone()),
         scripts: Box::new(world.clone()),
         requests: Box::new(world.clone()),
+        tools: Box::new(world.clone()),
         rotation_candles: Box::new(Funds(world.clone())),
         rotation_journal: Box::new(world.clone()),
         rate_candles: Box::new(Rates(world.clone())),

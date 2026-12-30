@@ -97,6 +97,30 @@ pub trait Account: Send + Sync {
     fn sign_out(&self) -> Result<(), PortError>;
 }
 
+/// Whether Claude Code may use this app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Connected {
+    Yes,
+    No,
+    /// Claude Code isn't on this computer, or not where it usually is.
+    NotFound,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Connection {
+    pub state: Connected,
+    /// What the user could type instead.
+    pub command: String,
+}
+
+/// The tools that Claude Code may use. This app can be one of them.
+pub trait Tools: Send + Sync {
+    fn connection(&self) -> Result<Connection, PortError>;
+    fn connect(&self) -> Result<(), PortError>;
+    fn disconnect(&self) -> Result<(), PortError>;
+}
+
 pub trait MarketData: Send + Sync {
     fn fetch(&self, key: &str, instrument: &Instrument, timeframe: Timeframe, count: usize) -> Result<Vec<Candle>, PortError>;
 }

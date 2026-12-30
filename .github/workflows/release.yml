@@ -139,6 +139,14 @@ jobs:
         run: scripts/check-macos-links.sh "$OUT/${{ matrix.program }}"
       - name: Start the app
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a -s "-screen 0 1440x900x24"' || '' }} node scripts/smoke.mjs "$OUT"/"${{ matrix.program }}" "screen-${{ matrix.name }}.png"
+      - name: Use the app as Claude Code does
+        run: node scripts/mcp-smoke.mjs "$OUT"/"${{ matrix.program }}"
+      - if: runner.os == 'Linux'
+        name: The same with the AppImage, which runs from a folder of its own
+        run: |
+          file=$(find "$OUT/bundle/appimage" -maxdepth 1 -name '*.AppImage')
+          chmod +x "$file"
+          node scripts/mcp-smoke.mjs "$file"
       - run: |
           mkdir release
           find "$OUT/bundle" -mindepth 2 -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.sig' -o -name '*-setup.exe' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' \) -exec cp {} release/ \;

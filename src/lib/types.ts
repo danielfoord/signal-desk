@@ -492,4 +492,11 @@ export interface Update {
 }
 
 /** How far a sign-in is. The tool is only downloaded the first time; the number is in percent, if the size is known. */
+/** Whether Claude Code may use this app. */
+export interface Connection {
+  state: "yes" | "no" | "not_found";
+  /** What the user could type instead. */
+  command: string;
+}
+
 export type SignInStep = "in_browser" | { downloading: number | null };

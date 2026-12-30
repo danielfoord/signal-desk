@@ -13,6 +13,9 @@
   let typed = $state<Record<T.Secret, string>>({ twelve_data_key: "", webhook_url: "" });
   let saved = $state("");
   let signedIn = $state(false);
+  /** Whether Claude Code may use this app. Null until that is known. */
+  let code = $state<T.Connection | null>(null);
+  let added = $state(false);
   /** What the button says while a sign-in is under way. */
   let signingIn = $state("");
 
@@ -108,6 +111,15 @@
       }),
     );
 
+  /** Not part of loading: it asks another program, which takes a moment. */
+  onMount(() => void desk.api.claudeCode().then((found) => (code = found), (e) => (desk.problems = [String(e)])));
+
+  const connect = (on: boolean) =>
+    desk.attempt(on ? "Adding to Claude Code" : "Removing from Claude Code", async () => {
+      code = await desk.api.connectClaudeCode(on);
+      added = on;
+    });
+
   function add() {
     draft?.instruments.push({ symbol: "", class: "stock", cost_bps: 10, financing_bps: 0 });
   }
@@ -133,6 +145,23 @@
             </button>
             <p class="muted">The first time, this downloads Anthropic's command line tool. Requests use your API credits.</p>
           {/if}
+        </div>
+      </section>
+      <section>
+        <div class="ph"><h2>Claude Code</h2></div>
+        <div class="box">
+          {#if !code}
+            <p class="muted">Looking for Claude Code…</p>
+          {:else if code.state === "yes"}
+            <p>Claude Code can use SignalDesk.{added ? " Start a new session in it to begin." : ""}</p>
+            <button type="button" class="quiet" disabled={desk.busy !== ""} onclick={() => connect(false)}>Remove from Claude Code</button>
+          {:else if code.state === "no"}
+            <button type="button" disabled={desk.busy !== ""} onclick={() => connect(true)}>Add to Claude Code</button>
+          {:else}
+            <p>Claude Code wasn’t found on this computer. If you have it, type this in a terminal:</p>
+            <code class="mono">{code.command}</code>
+          {/if}
+          <p class="muted">It can write strategies, test them, change sizes and costs, and open backtests in this window. It can’t see your keys or place orders.</p>
         </div>
       </section>
       <section>
@@ -238,6 +267,7 @@
   section { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; }
   .box { padding: 8px 12px; }
   .field { display: grid; grid-template-columns: 180px 1fr auto; align-items: center; gap: 12px; padding: 4px 0; }
+  code { display: block; padding: 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--raised); overflow-wrap: anywhere; user-select: all; }
   .idle { margin: 0 0 8px; }
   .idle strong { color: var(--ink); }
   .check { display: flex; align-items: center; gap: 8px; padding: 5px 0; }

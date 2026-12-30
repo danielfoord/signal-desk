@@ -26,16 +26,13 @@ Factory's terms before passing its data on.
 
 ## From Claude Code
 
-SignalDesk is an MCP server too, so Claude can write strategies, test them and open a backtest in the window. An open window follows
-along. Once, in a terminal on macOS:
+**Settings > Claude Code > Add to Claude Code**, then start a new session in it. Claude can now write strategies, test them and open a
+backtest in the window, which follows along. This works on macOS, Windows and Linux.
 
-```sh
-claude mcp add --scope user signaldesk -- /Applications/SignalDesk.app/Contents/MacOS/SignalDesk mcp
-```
+It never places an order or makes a signal, can't read your keys, and downloads nothing: open a chart in the app first to get its
+candles. What it changes is saved, and signals go by it: [how it fits](docs/domain-model.md#rules).
 
-Elsewhere it is the path of the installed program, followed by `mcp`. It never places an order or makes a signal, can't read your
-keys, and downloads nothing: open a chart in the app first to get its candles. What it changes is saved, and signals go by it:
-[how it fits](docs/domain-model.md#rules).
+Other programs that speak MCP can start the installed program with `mcp` as its only argument.
 
 ## Without the window
 

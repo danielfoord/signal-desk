@@ -5,7 +5,7 @@ use chrono::{NaiveDateTime, Utc};
 use signaldesk_application::{
     Agenda, AppError, BacktestView, ChartView, ChatAnswer, ChatTurn, Desk, Group, RotationUpdate, RotationView, RunReport, ScorecardView,
     Terms, Tested, TogetherView, WatchRow,
-    ports::{Draft, Exported, Secret, SignInStep, ToShow},
+    ports::{Connection, Draft, Exported, Secret, SignInStep, ToShow},
 };
 use signaldesk_domain::{
     code::Fault,
@@ -110,6 +110,17 @@ pub async fn sign_in(state: State<'_, App>, on_step: Channel<SignInStep>) -> Res
 #[tauri::command]
 pub async fn sign_out(state: State<'_, App>) -> Result<(), Failure> {
     work(&state, |d| d.sign_out()).await
+}
+
+/// Whether Claude Code may use this app.
+#[tauri::command]
+pub async fn claude_code(state: State<'_, App>) -> Result<Connection, Failure> {
+    work(&state, |d| d.claude_code()).await
+}
+
+#[tauri::command]
+pub async fn connect_claude_code(state: State<'_, App>, on: bool) -> Result<Connection, Failure> {
+    work(&state, move |d| d.connect_claude_code(on)).await
 }
 
 #[tauri::command]
