@@ -23,6 +23,8 @@ const PROGRAM: &[u8] = include_bytes!("../../../mql5/Services/SignalDesk.ex5");
 const SOURCE: &str = include_str!("../../../mql5/Services/SignalDesk.mq5");
 /// Of what the files say to each other.
 const VERSION: &str = "1";
+/// What a service that also gives spreads says besides.
+const SPREADS: &str = "spreads";
 /// The service says every few seconds that it runs. It can't while MetaTrader fetches a long history.
 const SILENT: Duration = Duration::from_secs(90);
 const DAY: i32 = 24 * 60;
@@ -137,14 +139,17 @@ fn minutes(text: &str) -> Option<i32> {
     i32::try_from(text.parse::<i64>().ok()?.div_euclid(60)).ok()
 }
 
-fn candle(line: &str) -> Option<(i32, [f64; 5])> {
+/// When it opened, its prices with the volume, and its spread. The service of an older version gives no spreads.
+type Row = (i32, [f64; 5], Option<f64>);
+
+fn candle(line: &str) -> Option<Row> {
     let mut fields = line.split(';');
     let time = minutes(fields.next()?)?;
     let mut numbers = [0.0; 5];
     for number in &mut numbers {
         *number = fields.next()?.parse().ok()?;
     }
-    Some((time, numbers))
+    Some((time, numbers, fields.next().and_then(|spread| spread.parse().ok())))
 }
 
 /// What the service answered, in UTC. `now` is in minutes since 1970.
@@ -162,14 +167,14 @@ fn parse(answer: &str, timeframe: Timeframe, now: i32) -> Result<Vec<Candle>, Po
     let weeks = lines.next().and_then(|line| line.strip_prefix("weeks")).ok_or_else(|| bad("it has no weeks"))?;
     let clock = Clock::of(ahead, now, &weeks.split(';').filter_map(minutes).collect::<Vec<_>>());
     let rows = lines.map(|line| candle(line).ok_or_else(|| bad(line))).collect::<Result<Vec<_>, _>>()?;
-    let from = without_longer_ones(&rows.iter().map(|(time, _)| *time).collect::<Vec<_>>(), timeframe);
-    let candles = rows[from..].iter().filter_map(|&(time, [open, high, low, close, volume])| {
+    let from = without_longer_ones(&rows.iter().map(|(time, ..)| *time).collect::<Vec<_>>(), timeframe);
+    let candles = rows[from..].iter().filter_map(|&(time, [open, high, low, close, volume], spread)| {
         // A day or a week goes by its date, which for a broker is that of its end in New York.
         let whole_days = matches!(timeframe, Timeframe::D1 | Timeframe::W1);
         let at = DateTime::from_timestamp(i64::from(if whole_days { time } else { clock.utc(time) }) * 60, 0)?.naive_utc();
         let at = if whole_days { at.date().and_time(NaiveTime::MIN) } else { at };
         // Old histories have a few with prices that can't be. A hole is better than those.
-        Candle::new(at, open, high, low, close).ok().map(|c| c.with_volume(volume))
+        Candle::new(at, open, high, low, close).ok().map(|c| c.with_volume(volume).with_spread(spread))
     });
     Ok(candles.collect())
 }
@@ -181,6 +186,17 @@ fn problem(what: impl std::fmt::Display) -> PortError {
 fn now_in_minutes() -> i32 {
     let now: NaiveDateTime = Utc::now().naive_utc();
     (now.and_utc().timestamp() / 60) as i32
+}
+
+/// The service while it runs.
+struct Running {
+    home: PathBuf,
+    /// Whether it and the app understand each other.
+    current: bool,
+    /// The broker's.
+    server: String,
+    /// Whether it gives the spread of each candle.
+    spreads: bool,
 }
 
 pub struct MetaTrader {
@@ -195,8 +211,8 @@ impl MetaTrader {
         Self { places: Box::new(Places::of_this_computer), patience: Duration::from_secs(120) }
     }
 
-    /// The folder of the service that runs, with the version and the broker's server that it says.
-    fn running(places: &Places) -> Option<(PathBuf, String, String)> {
+    /// The folder of the service that runs, with what it says of itself.
+    fn running(places: &Places) -> Option<Running> {
         let alive = |shared: &PathBuf| {
             let home = shared.join("SignalDesk");
             let written = fs::metadata(home.join("alive.txt")).and_then(|file| file.modified()).ok()?;
@@ -206,8 +222,10 @@ impl MetaTrader {
         };
         let (_, home) = places.shared.iter().filter_map(alive).max_by_key(|(written, _)| *written)?;
         let said = fs::read_to_string(home.join("alive.txt")).ok()?;
-        let (version, server) = said.trim().split_once(';')?;
-        Some((home, version.into(), server.into()))
+        let mut lines = said.lines();
+        let (version, server) = lines.next()?.split_once(';')?;
+        let current = version == VERSION;
+        Some(Running { home, current, server: server.into(), spreads: lines.any(|line| line == SPREADS) })
     }
 
     fn wait(&self, home: &Path, answer: &Path) -> Result<String, PortError> {
@@ -236,7 +254,7 @@ impl MarketData for MetaTrader {
 
     fn fetch(&self, instrument: &Instrument, timeframe: Timeframe, count: usize) -> Result<Vec<Candle>, PortError> {
         self.ready()?;
-        let (home, ..) = Self::running(&(self.places)()).ok_or_else(|| problem("it stopped"))?;
+        let Running { home, .. } = Self::running(&(self.places)()).ok_or_else(|| problem("it stopped"))?;
         // No two questions have the same name, not even those of two programs.
         let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         let name = format!("{}-{since}-{:?}", process::id(), thread::current().id()).replace(['(', ')'], "");
@@ -252,13 +270,15 @@ impl MarketData for MetaTrader {
     fn feed(&self) -> Result<Feed, PortError> {
         let places = (self.places)();
         let added = |mql5: &PathBuf| fs::read(mql5.join("Services").join("SignalDesk.ex5")).is_ok_and(|there| there == PROGRAM);
-        let (state, server) = match Self::running(&places) {
-            Some((_, version, server)) if version == VERSION => (Feeding::On, Some(server)),
-            _ if places.programs.is_empty() => (Feeding::NotFound, None),
-            _ if places.programs.iter().any(added) => (Feeding::Off, None),
-            _ => (Feeding::Missing, None),
+        let state = match Self::running(&places) {
+            Some(Running { current: true, server, spreads, .. }) => {
+                return Ok(Feed { state: Feeding::On, server: Some(server), spreads });
+            }
+            _ if places.programs.is_empty() => Feeding::NotFound,
+            _ if places.programs.iter().any(added) => Feeding::Off,
+            _ => Feeding::Missing,
         };
-        Ok(Feed { state, server })
+        Ok(Feed { state, server: None, spreads: false })
     }
 
     fn add(&self) -> Result<(), PortError> {
@@ -361,6 +381,15 @@ mod tests {
     }
 
     #[test]
+    fn a_candle_has_its_spread_where_the_service_knows_it() {
+        let row = |hour, end: &str| format!("{};4000;4001;3999;4000;7{end}\n", i64::from(at(2026, 1, 12, hour)) * 60);
+        // Not known, from an older version of the service, and one that can't be.
+        let rows = [row(1, ";0.37"), row(2, ";"), row(3, ""), row(4, ";0.00")].concat();
+        let read = parse(&format!("candles;1;x;y;120\nweeks\n{rows}"), Timeframe::H1, at(2026, 12, 30, 12)).unwrap();
+        assert_eq!(read.iter().map(|c| c.spread).collect::<Vec<_>>(), [Some(0.37), None, None, None]);
+    }
+
+    #[test]
     fn days_in_the_place_of_hours_are_left_out() {
         let days = (0..30).map(|n| at(2018, 11, 1, 0) + n * DAY);
         let hours = (0..100).map(|n| at(2019, 1, 2, 1) + n * 60);
@@ -419,7 +448,11 @@ mod tests {
         assert!(metatrader.fetch(&gold(), Timeframe::H1, 10).unwrap_err().0.contains("start SignalDesk under Services"));
         fs::create_dir_all(&shared).unwrap();
         fs::write(shared.join("alive.txt"), "1;Broker-Demo").unwrap();
-        assert_eq!(metatrader.feed().unwrap(), Feed { state: Feeding::On, server: Some("Broker-Demo".into()) });
+        let on = |spreads| Feed { state: Feeding::On, server: Some("Broker-Demo".into()), spreads };
+        // The service of an older version of the app gives its candles without spreads.
+        assert_eq!(metatrader.feed().unwrap(), on(false));
+        fs::write(shared.join("alive.txt"), "1;Broker-Demo\r\nspreads").unwrap();
+        assert_eq!(metatrader.feed().unwrap(), on(true));
         // One of another version doesn't understand the questions.
         fs::write(shared.join("alive.txt"), "0;Broker-Demo").unwrap();
         assert_eq!(state(), Feeding::Off);
@@ -468,7 +501,7 @@ mod tests {
         let sum: String = Sha256::digest(SOURCE.replace("\r\n", "\n")).iter().map(|byte| format!("{byte:02x}")).collect();
         let compiled_from = include_str!("../../../mql5/Services/SignalDesk.sha256").trim();
         assert_eq!(sum, compiled_from, "compile mql5/Services/SignalDesk.mq5 again: CONTRIBUTING.md says how");
-        assert!(SOURCE.contains(&format!("#define VERSION {VERSION}\n")));
+        assert!(SOURCE.contains(&format!("#define VERSION {VERSION}\n")) && SOURCE.contains(&format!("\\n{SPREADS}\"")));
         for order in ["OrderSend", "CTrade", "Trade.mqh", "PositionClose", "#import", "WebRequest"] {
             assert!(!SOURCE.contains(order), "{order}");
         }

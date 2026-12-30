@@ -403,7 +403,7 @@ it("changes nothing but what is changed", async () => {
   const { api, backtest } = await open(dips);
   await api.saveSettings({ ...(await api.settings()), instruments: (await api.settings()).instruments.map((i) => ({ ...i, strategy: i.symbol === "EUR/USD" ? "Dips" : null })) });
   const top = () => ["Instrument", "Strategy", "Timeframe", "Period"].map((name) => screen.getByRole<HTMLSelectElement>("combobox", { name }).value);
-  const inputs = () => screen.getAllByRole<HTMLInputElement>("spinbutton").map((i) => i.value);
+  const inputs = () => screen.getAllByRole<HTMLInputElement>("spinbutton").filter((i) => !i.ariaLabel?.startsWith("Commission")).map((i) => i.value);
   await type("Each order, bps", "4");
   await choose("Strategy", ORB);
   await choose("Period", "750");
@@ -444,6 +444,40 @@ it("shows an instrument's own costs in grey, to start from", async () => {
   await choose("Instrument", "EUR/USD");
   await asked(2);
   expect(cost.placeholder).toBe("1.5");
+});
+
+it("has each order pay the spread that MetaTrader had, says which don't, and lets one cost be tried for all", async () => {
+  const { api, backtest, save } = await open();
+  // Enough for one lot.
+  await api.saveSettings({ ...(await api.settings()), funds: { start: 20_000, monthly: 0 } });
+  let known = 2;
+  api.backtest = async (...of) => {
+    const found = await backtest(...of);
+    return { ...found, spreads: { orders: 2, known, since: known === 1 ? found.trades[0]!.exit_time : found.trades[0]!.entry_time, average_bps: 0.4567 } };
+  };
+  await choose("Instrument", "EUR/USD");
+  expect(await screen.findByText("Every order pays the spread that MetaTrader had at its time, 0.46 bps on average.")).toBeTruthy();
+  const cost = field("Each order, bps");
+  expect(cost).toMatchObject({ value: "", placeholder: "0.46" });
+  // What the settings have is another number than the spread of each, so it can be tried too.
+  const usual = (await api.settings()).instruments.find((i) => i.symbol === "EUR/USD")!.cost_bps;
+  await type("Each order, bps", String(usual));
+  await waitFor(() => expect(backtest).toHaveBeenCalledWith("EUR/USD", "1day", null, null, { cost_bps: usual }));
+  expect(await screen.findByText(/Every order pays this\. Reset has each pay the spread of its time again\./)).toBeTruthy();
+  // The setting only counts without spreads, so there is nothing to save.
+  expect(screen.queryByRole("button", { name: "Save costs" })).toBeNull();
+  // A commission comes on top of either, and stays.
+  await type("Commission a lot, USD", "3");
+  await click("Save costs");
+  await waitFor(() => expect(save.mock.lastCall![0].instruments.find((i) => i.symbol === "EUR/USD")).toMatchObject({ commission: 3, cost_bps: usual }));
+  await waitFor(() => expect(field("Commission a lot, USD")).toMatchObject({ value: "", placeholder: "3" }));
+  expect(cost.value).toBe(String(usual));
+  known = 1;
+  await click("Put back costs");
+  expect((await screen.findByText(`1 order pays the usual ${usual} bps.`)).parentElement!.textContent).toMatch(/spreads start in \w+ \d{4}\. For older ones, choose Tools, Options, Charts there, set Max bars in chart to Unlimited and restart it\./);
+  // Shares have no lots to pay a commission for.
+  await choose("Instrument", "AAPL");
+  await waitFor(() => expect(screen.queryByRole("spinbutton", { name: /Commission/ })).toBeNull());
 });
 
 it("compares the risk with buying and holding", async () => {

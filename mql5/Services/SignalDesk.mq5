@@ -4,12 +4,13 @@
 // "<symbol>;<minutes of a candle>;<how many>". The answer comes as answer\<name>.csv:
 //   candles;<this version>;<server>;<symbol here>;<minutes that the server's clock is ahead of UTC now>
 //   weeks;<when each of the last weeks opened, by the server's clock>;...
-//   <time by the server's clock>;<open>;<high>;<low>;<close>;<volume>       one line for each candle, oldest first
+//   <time by the server's clock>;<open>;<high>;<low>;<close>;<volume>;<spread>       one line for each candle, oldest first
 // or, where that can't be done:
 //   error;<why>
-// Times are in seconds since 1970. While it runs, alive.txt is written again every few seconds.
+// Times are in seconds since 1970. A spread is in the price's currency, as it was when the candle opened, and empty if that isn't known.
+// While it runs, alive.txt is written again every few seconds: <this version>;<server>, and what it gives besides on the next line.
 #property service
-#property version "1.0"
+#property version "1.1"
 #property description "Gives SignalDesk the candles of this terminal. It places no orders."
 
 #define VERSION 1
@@ -137,6 +138,140 @@ ENUM_TIMEFRAMES period_of(const int minutes)
    return PERIOD_CURRENT;
   }
 
+/// The spreads found so far, so that the years aren't gone through again for every new candle.
+struct Known
+  {
+   string            of;
+   datetime          times[];
+   double            spreads[];
+  };
+Known kept_spreads[];
+
+int known_of(const string name)
+  {
+   const int size = ArraySize(kept_spreads);
+   for(int i = 0; i < size; i++)
+      if(kept_spreads[i].of == name)
+         return i;
+   ArrayResize(kept_spreads, size + 1);
+   kept_spreads[size].of = name;
+   return size;
+  }
+
+/// When the first candle of a minute opened that a program can see here. "Max bars in chart" in the terminal's options is the most it
+/// may see. What the terminal hasn't got yet comes from the broker: that may take up to `seconds`.
+datetime first_minute(const string symbol, const datetime wanted, const int seconds)
+  {
+   datetime times[];
+   int had = 0;
+   int same = 0;
+   const ulong since = GetTickCount64();
+   while(!IsStopped() && GetTickCount64() - since < (ulong)seconds * 1000)
+     {
+      CopyTime(symbol, PERIOD_M1, wanted, 1, times);
+      const int bars = Bars(symbol, PERIOD_M1);
+      same = bars > 0 && bars == had ? same + 1 : 0;
+      had = bars;
+      if(same >= 3 && SeriesInfoInteger(symbol, PERIOD_M1, SERIES_SYNCHRONIZED))
+         break;
+      Sleep(250);
+     }
+   return had > 0 && CopyTime(symbol, PERIOD_M1, had - 1, 1, times) == 1 ? times[0] : 0;
+  }
+
+/// What the broker adds to the spread for this kind of account. Its candles and stored ticks come without that and its quotes with it,
+/// so the two are compared for the same moment. Less than 0 if that can't be told now.
+double added(const string symbol)
+  {
+   for(int i = 0; i < 20 && !IsStopped(); i++)
+     {
+      MqlTick quote;
+      MqlTick stored[];
+      if(SymbolInfoTick(symbol, quote) && quote.ask > quote.bid && CopyTicksRange(symbol, stored, COPY_TICKS_INFO, quote.time_msc, quote.time_msc) > 0)
+        {
+         const int last = ArraySize(stored) - 1;
+         return MathMax(0.0, (quote.ask - quote.bid) - (stored[last].ask - stored[last].bid));
+        }
+      Sleep(100);
+     }
+   return -1.0;
+  }
+
+/// What the spread was when each candle opened, without what the broker adds, or 0 where that can't be told. A longer candle only
+/// has the lowest spread of its time, which nobody could count on, so it is taken from the candle of the first minute. Some minutes
+/// have none: then that of the last one before counts.
+void spreads(const string symbol, const ENUM_TIMEFRAMES period, const MqlRates &rates[], const int got, double &found[])
+  {
+   const double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+   const int length = PeriodSeconds(period);
+   ArrayResize(found, got);
+   ArrayInitialize(found, 0.0);
+   if(period == PERIOD_M1)
+     {
+      for(int i = 0; i < got; i++)
+         found[i] = rates[i].spread > 0 || i == 0 ? rates[i].spread * point : found[i - 1];
+      return;
+     }
+   const int own = known_of(symbol + ";" + IntegerToString(length));
+   const int before = ArraySize(kept_spreads[own].times);
+   for(int i = 0, k = 0; i < got; i++)
+     {
+      while(k < before && kept_spreads[own].times[k] < rates[i].time)
+         k++;
+      if(k < before && kept_spreads[own].times[k] == rates[i].time)
+         found[i] = kept_spreads[own].spreads[k];
+     }
+   datetime first = before == 0 ? first_minute(symbol, rates[0].time, 40) : 0;
+   bool waited = before == 0;
+   MqlRates minutes[];
+   ArraySetAsSeries(minutes, false);
+   // A month at a time: all minutes of ten years at once would take hundreds of megabytes.
+   for(int last = got - 1; last >= 0 && !IsStopped();)
+     {
+      if(found[last] > 0.0)
+        {
+         last--;
+         continue;
+        }
+      int from = last;
+      while(from > 0 && rates[last].time - rates[from - 1].time < 30 * 86400)
+         from--;
+      const datetime begins = MathMax(rates[from].time, first);
+      const datetime ends = rates[last].time + length - 1;
+      const int count = begins < ends ? CopyRates(symbol, PERIOD_M1, begins, ends, minutes) : 0;
+      if(count < 1)
+        {
+         if(waited)
+            break;
+         first = first_minute(symbol, rates[0].time, 40);
+         waited = true;
+         continue;
+        }
+      for(int m = 1; m < count; m++)
+         if(minutes[m].spread == 0)
+            minutes[m].spread = minutes[m - 1].spread;
+      for(int i = from, m = 0; i <= last; i++)
+        {
+         while(m < count && minutes[m].time < rates[i].time)
+            m++;
+         if(m < count && minutes[m].time < rates[i].time + length)
+            found[i] = minutes[m].spread * point;
+        }
+      last = from - 1;
+     }
+   int kept = 0;
+   ArrayResize(kept_spreads[own].times, got);
+   ArrayResize(kept_spreads[own].spreads, got);
+   for(int i = 0; i < got; i++)
+      if(found[i] > 0.0)
+        {
+         kept_spreads[own].times[kept] = rates[i].time;
+         kept_spreads[own].spreads[kept++] = found[i];
+        }
+   ArrayResize(kept_spreads[own].times, kept);
+   ArrayResize(kept_spreads[own].spreads, kept);
+  }
+
 /// Writes the candles. Gives what went wrong, if anything did: then nothing was written.
 string answer(const string question, const int file)
   {
@@ -164,13 +299,17 @@ string answer(const string question, const int file)
    for(int i = 0; i < got && !traded; i++)
       traded = rates[i].real_volume > 0;
    const int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
+   double spread[];
+   spreads(symbol, period, rates, got, spread);
+   const double more = added(symbol);
    FileWriteString(file, "candles;" + IntegerToString(VERSION) + ";" + AccountInfoString(ACCOUNT_SERVER) + ";" + symbol + ";" + IntegerToString(ahead()) + "\n");
    FileWriteString(file, weeks() + "\n");
    // A line at a time: putting one text of them all together takes most of a minute.
    for(int i = 0; i < got; i++)
       FileWriteString(file, IntegerToString((long)rates[i].time) + ";" + DoubleToString(rates[i].open, digits) + ";" + DoubleToString(rates[i].high, digits) + ";"
                       + DoubleToString(rates[i].low, digits) + ";" + DoubleToString(rates[i].close, digits) + ";"
-                      + IntegerToString(traded ? rates[i].real_volume : rates[i].tick_volume) + "\n");
+                      + IntegerToString(traded ? rates[i].real_volume : rates[i].tick_volume) + ";"
+                      + (spread[i] > 0.0 && more >= 0.0 ? DoubleToString(spread[i] + more, digits) : "") + "\n");
    return "";
   }
 
@@ -180,7 +319,7 @@ bool alive()
    const int handle = begin(file);
    if(handle == INVALID_HANDLE)
       return false;
-   FileWriteString(handle, IntegerToString(VERSION) + ";" + AccountInfoString(ACCOUNT_SERVER));
+   FileWriteString(handle, IntegerToString(VERSION) + ";" + AccountInfoString(ACCOUNT_SERVER) + "\nspreads");
    return finish(file, handle);
   }
 

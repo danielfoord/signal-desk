@@ -9,6 +9,8 @@ Claude gives its judgement and can only hold a new position back.
 |---|---|
 | Instrument | A symbol, its class (stock, forex, commodity), what trading it costs and whether it may go short. Until the user says, stocks may not and the rest may. |
 | Candle | Open, high, low, close and volume of one bar, by its UTC opening time. |
+| Spread | How far the price to buy at was above the price to sell at when a candle opened, with what the broker adds for the user's account. Candles have the price to sell at. |
+| Commission | What the broker takes for each lot of an order, on top of the spread. |
 | Timeframe | How long a bar lasts: 1m, 5m, 15m, 30m, 1h, 4h, 1D, 1W. |
 | Series | Candles in time order, each time once. Only closed ones reach the rule, and none of a weekend. |
 | Service | The small program that the app adds to the user's MetaTrader 5. It gives the app the broker's candles, and can't place an order. |
@@ -66,6 +68,9 @@ Claude gives its judgement and can only hold a new position back.
    Their figures are those of the whole account, with every position sized by its stop. If any had no stop, because the default stop is 0, there are none.
    Gains stay in the account, so they compound. What is paid in is no gain, and waits in cash for the next position. Buying
    and holding gets the same payments on the same days. What exchange rates did to gains is left out.
+   Each order pays the spread of the candle it fills in: all of it when it buys, nothing when it sells. An order whose spread
+   isn't known pays the usual cost, and the screen says how many did. A cost that the user tries counts for every order
+   instead. The commission comes on top of each of these.
 5. The scorecard judges only journalled signals. Nothing is backfilled.
 6. Sample data is never journalled.
 7. Code sees closed candles up to the one it decides, and nothing else: no files, no network, no clock. See

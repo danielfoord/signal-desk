@@ -45,8 +45,13 @@ impl Instrument {
             return None;
         }
         let smallest = self.lots.smallest.unwrap_or(SMALLEST);
-        let units = self.lots.units.or_else(|| self.usual_units())?;
+        let units = self.units()?;
         (smallest > 0.0).then_some(Lot { units, smallest })
+    }
+
+    /// How many units a lot is, also where it is traded in any size. None for shares and where nobody said.
+    pub fn units(&self) -> Option<f64> {
+        if self.class == AssetClass::Stock { None } else { self.lots.units.or_else(|| self.usual_units()) }
     }
 
     /// Brokers agree on these. On other commodities they don't.

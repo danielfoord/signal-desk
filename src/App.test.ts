@@ -325,28 +325,45 @@ describe("the window", () => {
 
   it("puts its service in MetaTrader at the press of a button, and says when candles come from there", async () => {
     const api = fakeApi();
-    let feed: Awaited<ReturnType<typeof api.metatrader>> = { state: "missing", server: null };
+    let feed: Awaited<ReturnType<typeof api.metatrader>> = { state: "missing", server: null, spreads: false };
     api.metatrader = async () => feed;
-    api.addToMetatrader = async () => (feed = { state: "off", server: null });
+    api.addToMetatrader = async () => (feed = { state: "off", server: null, spreads: false });
     await api.saveSettings({ ...(await api.settings()), sample_data: false });
     await open(api);
     await fireEvent.click(await screen.findByRole("button", { name: "MetaTrader isn’t sending candles" }));
     await fireEvent.click(await screen.findByRole("button", { name: "Add to MetaTrader" }));
     expect(await screen.findByText(/choose Add service/)).toBeTruthy();
     // The user starts it in MetaTrader, and the window sees that by itself.
-    feed = { state: "on", server: "Broker-Demo" };
+    feed = { state: "on", server: "Broker-Demo", spreads: true };
     expect(await screen.findByText("Candles come from Broker-Demo.", {}, { timeout: 5000 })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "MetaTrader isn’t sending candles" })).toBeNull();
   });
 
+  it("updates its service in MetaTrader where that gives no spreads yet", async () => {
+    const api = fakeApi();
+    let feed: Awaited<ReturnType<typeof api.metatrader>> = { state: "on", server: "Broker-Demo", spreads: false };
+    api.metatrader = async () => feed;
+    const update = vi.fn(async () => feed);
+    api.addToMetatrader = update;
+    await open(api);
+    await click("Settings");
+    expect(await screen.findByText(/then restart MetaTrader/)).toBeTruthy();
+    await click("Update in MetaTrader");
+    await waitFor(() => expect(update).toHaveBeenCalled());
+    // The older one runs until then.
+    expect(screen.getByRole("button", { name: "Update in MetaTrader" })).toBeTruthy();
+    feed = { state: "on", server: "Broker-Demo", spreads: true };
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Update in MetaTrader" })).toBeNull(), { timeout: 5000 });
+  });
+
   it("says where MetaTrader is missing, and what goes wrong in adding to it", async () => {
     const api = fakeApi();
-    api.metatrader = async () => ({ state: "not_found", server: null });
+    api.metatrader = async () => ({ state: "not_found", server: null, spreads: false });
     await open(api);
     await click("Settings");
     expect(await screen.findByText(/MetaTrader 5 wasn’t found/)).toBeTruthy();
     cleanup();
-    api.metatrader = async () => ({ state: "missing", server: null });
+    api.metatrader = async () => ({ state: "missing", server: null, spreads: false });
     api.addToMetatrader = async () => Promise.reject("MetaTrader: can't write");
     await open(api);
     await click("Settings");
@@ -371,6 +388,22 @@ describe("the window", () => {
     expect(settings.instruments.at(-1)?.symbol).toBe("GBP/USD");
     await click("Forget");
     await waitFor(async () => expect((await api.secretsSet())[0]).toEqual(["webhook_url", false]));
+  });
+
+  it("saves what a lot costs in commission, and none once that is emptied", async () => {
+    const api = await open();
+    await click("Settings");
+    // Shares have no lots.
+    const fields = (await screen.findAllByLabelText("Commission a lot")) as HTMLInputElement[];
+    expect(fields.length).toBe(2);
+    const saved = async (value: string) => {
+      await fireEvent.input(fields[1]!, { target: { value } });
+      await click("Save changes");
+      expect(await screen.findByText("Saved.")).toBeTruthy();
+      return JSON.parse(JSON.stringify((await api.settings()).instruments[2]));
+    };
+    expect(await saved("3")).toMatchObject({ symbol: "XAU/USD", commission: 3 });
+    expect(await saved("")).not.toHaveProperty("commission");
   });
 
   it("lets a stock go short once that is ticked", async () => {

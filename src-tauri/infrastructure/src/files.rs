@@ -144,7 +144,9 @@ fn candle(line: &str) -> Option<Candle> {
     let (open, high, low, close) = (price()?, price()?, price()?, price()?);
     // Files saved before volume was kept have no sixth column.
     let volume = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
-    Candle::new(time, open, high, low, close).ok().map(|c| c.with_volume(volume))
+    // The same for the spread, which is also empty where it isn't known.
+    let spread = fields.next().and_then(|v| v.parse().ok());
+    Candle::new(time, open, high, low, close).ok().map(|c| c.with_volume(volume).with_spread(spread))
 }
 
 impl CandleStore for CsvCandles {
@@ -168,9 +170,10 @@ impl CandleStore for CsvCandles {
             (None, Some(older)) if self.joined => series.continuing(candles(&older.join(&name)).ok().flatten().unwrap_or_default()),
             (None, _) => series,
         };
-        let mut text = String::from("time,open,high,low,close,volume\n");
+        let mut text = String::from("time,open,high,low,close,volume,spread\n");
         for c in all.candles() {
-            text += &format!("{},{},{},{},{},{}\n", c.time.format(TIME), c.open, c.high, c.low, c.close, c.volume);
+            let spread = c.spread.map(|s| s.to_string()).unwrap_or_default();
+            text += &format!("{},{},{},{},{},{},{spread}\n", c.time.format(TIME), c.open, c.high, c.low, c.close, c.volume);
         }
         replace(&path, &text)
     }
@@ -396,6 +399,21 @@ mod tests {
     }
 
     #[test]
+    fn a_commission_is_kept_and_settings_from_before_it_have_none() {
+        let file = scratch("commission").join("settings.toml");
+        let store = TomlSettings::new(file.clone());
+        let mut settings = Settings::default();
+        store.save(&settings).unwrap();
+        assert!(!fs::read_to_string(&file).unwrap().contains("commission"));
+        assert_eq!(store.load().unwrap(), settings);
+        settings.instruments[3].costs.commission = 3.0;
+        store.save(&settings).unwrap();
+        assert_eq!(store.load().unwrap(), settings);
+        settings.instruments[3].costs.commission = -3.0;
+        assert!(settings.validate().is_err());
+    }
+
+    #[test]
     fn lots_are_kept_and_settings_from_before_them_have_the_usual_ones() {
         use signaldesk_domain::lots::Lots;
         let file = scratch("lots").join("settings.toml");
@@ -441,9 +459,29 @@ mod tests {
         let store = CsvCandles::new(folder.clone());
         assert!(store.load(&symbol(), Timeframe::M15).unwrap().is_empty());
         let now = chrono::NaiveDate::from_ymd_opt(2026, 6, 1).unwrap().and_hms_opt(9, 0, 0).unwrap();
-        let series = Sample.series(&symbol(), Timeframe::M15, 50, now);
+        let made_up = Sample.series(&symbol(), Timeframe::M15, 50, now);
+        // Every other one has a spread.
+        let candles = made_up.candles().iter().enumerate().map(|(i, c)| c.with_spread((i % 2 == 0).then_some(0.00012)));
+        let series = Series::new(candles.collect());
         store.add(&symbol(), Timeframe::M15, series.clone()).unwrap();
         assert_eq!(store.load(&symbol(), Timeframe::M15).unwrap(), series);
+    }
+
+    #[test]
+    fn a_file_from_before_spreads_were_kept_is_read_and_gets_them() {
+        let folder = scratch("spreads");
+        let store = CsvCandles::new(folder.clone());
+        let file = "time,open,high,low,close,volume\n2026-01-05T10:00:00,2,3,1,2,7\n2026-01-05T11:00:00,2,3,1,2,7\n";
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("EUR-USD_1h.csv"), file).unwrap();
+        let before = store.load(&symbol(), Timeframe::H1).unwrap();
+        assert!(before.len() == 2 && before.candles().iter().all(|c| c.spread.is_none() && c.volume == 7.0));
+        let known = Series::new(vec![before.candles()[1].with_spread(Some(0.1))]);
+        store.add(&symbol(), Timeframe::H1, known).unwrap();
+        // Fetched once more without them, what was known stays.
+        store.add(&symbol(), Timeframe::H1, before.clone()).unwrap();
+        let now = store.load(&symbol(), Timeframe::H1).unwrap();
+        assert_eq!(now.candles().iter().map(|c| c.spread).collect::<Vec<_>>(), [None, Some(0.1)]);
     }
 
     #[test]

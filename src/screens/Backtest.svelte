@@ -220,16 +220,24 @@
 
   /** Has signals go by the costs that were tried. Those of a whole watchlist differ, so they are only for a test. */
   function saveCosts(settings: T.Settings) {
-    const { cost_bps, financing_bps } = trial.terms;
+    const { commission, financing_bps } = trial.terms;
+    const cost_bps = told ? undefined : trial.terms.cost_bps;
     if (rotation || group === "*funds") settings.rotation.cost_bps = cost_bps ?? settings.rotation.cost_bps;
     for (const i of settings.instruments) {
       if (i.symbol !== trial.symbol) continue;
       i.cost_bps = cost_bps ?? i.cost_bps;
       i.financing_bps = financing_bps ?? i.financing_bps;
+      i.commission = commission ?? i.commission;
     }
   }
+  /** MetaTrader told spreads. The setting only counts without them, so saving a cost would change nothing here. */
+  const told = $derived((result?.spreads.known ?? 0) > 0);
   /** The rotation has no setting for what holding overnight costs. */
-  const costsCanBeSaved = $derived(group ? group !== "*watchlist" && trial.terms.cost_bps !== undefined : true);
+  const costsCanBeSaved = $derived.by(() => {
+    const { cost_bps, commission, financing_bps } = trial.terms;
+    if (group) return group !== "*watchlist" && !told && cost_bps !== undefined;
+    return !told || commission !== undefined || financing_bps !== undefined;
+  });
 
   /** Writes out what isn't code yet, while its code is looked at. */
   $effect(() => {

@@ -79,6 +79,7 @@ pub fn desk(folder: &Path) -> Desk {
         rotation_candles: Box::new(CsvCandles::new(candles.join("rotation")).or_apart(folder.join("rotation"))),
         rotation_journal: Box::new(JsonlRotation::new(folder.join("rotation.jsonl"))),
         rate_candles: Box::new(CsvCandles::new(candles.join("rates"))),
+        asked: Default::default(),
     }
 }
 

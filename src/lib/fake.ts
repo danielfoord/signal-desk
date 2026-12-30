@@ -163,6 +163,8 @@ export function fakeApi(now = Date.now()): Api {
       sizing,
       lots,
       too_small,
+      // None is known, as before MetaTrader was asked for them.
+      spreads: { orders: 2 * positions.length, known: 0, since: null, average_bps: 0 },
       stats: { ...stats, ...(does ? {} : { trades: 0, cagr_pct: 0 }), total_return_pct: 1.6 * does, max_drawdown_pct: 1.9 * does, most_leverage: does ? Math.min(reached.account_pct / 100, sizing.leverage) : 0 },
       without_stop: 0,
       trades: positions.map(({ symbol, stake, lots }) => ({
@@ -197,7 +199,7 @@ export function fakeApi(now = Date.now()): Api {
     };
   };
 
-  let feed: T.Feed = { state: "on", server: "Broker-Demo" };
+  let feed: T.Feed = { state: "on", server: "Broker-Demo", spreads: true };
   let connection: T.Connection = { state: "no", command: "claude mcp add --scope user signaldesk -- /Applications/SignalDesk.app/Contents/MacOS/SignalDesk mcp" };
 
   return {
@@ -225,7 +227,7 @@ export function fakeApi(now = Date.now()): Api {
     claudeCode: async () => connection,
     connectClaudeCode: async (on) => (connection = { ...connection, state: on ? "yes" : "no" }),
     metatrader: async () => feed,
-    addToMetatrader: async () => (feed = { state: "off", server: null }),
+    addToMetatrader: async () => (feed = { state: "off", server: null, spreads: false }),
     fetchAndAnalyse: async () => ({ report: [], problems: [] }),
     watchlist: async () =>
       settings.instruments.map((i, n) => ({

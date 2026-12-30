@@ -23,6 +23,10 @@ From then on it starts with MetaTrader, which has to be open while candles are f
 gets them by itself. The service only reads prices and can't place orders. Fetching adds to the candles that are stored and
 never removes any.
 
+Candles come with their spreads, which backtests charge. MetaTrader gives those of the last 100,000 minutes. For all of them, set
+**Tools > Options > Charts > Max bars in chart** to Unlimited there and restart it. It doesn't say what commission your account
+pays: put that in under **Settings > Instruments**.
+
 ## Claude
 
 Reviews, chat, news readings, and strategies that Claude writes, need a Claude Console account with API credit. Sign in from Settings (or

@@ -143,6 +143,10 @@
             <p class="muted">Looking for MetaTrader…</p>
           {:else if desk.feed.state === "on"}
             <p>Candles come from {desk.feed.server || "your broker"}.</p>
+            {#if !desk.feed.spreads}
+              <p>They come without spreads, because MetaTrader still runs an older version of what SignalDesk put there. Update it, then restart MetaTrader.</p>
+              <button type="button" disabled={desk.busy !== ""} onclick={addToMetatrader}>Update in MetaTrader</button>
+            {/if}
           {:else if desk.feed.state === "off"}
             <p>MetaTrader isn’t sending candles. Open it and sign in to your account. The first time, also start SignalDesk in it:</p>
             <ol>
@@ -255,13 +259,14 @@
         <div class="ph"><h2>Instruments</h2></div>
         <div class="box">
           <table>
-            <thead><tr><th>Symbol</th><th class="l">Class</th><th>Cost bps</th><th>Financing bps/day</th><th title="How many units one lot is. Empty is the usual">Units in a lot</th><th title="What positions are a multiple of in backtests. 0 is any size">Smallest lot</th><th class="l">Shorts</th><th></th></tr></thead>
+            <thead><tr><th>Symbol</th><th class="l">Class</th><th title="What an order costs where MetaTrader gives no spread">Cost bps</th><th title="What the broker takes for each lot of an order, in the currency of the price">Commission a lot</th><th>Financing bps/day</th><th title="How many units one lot is. Empty is the usual">Units in a lot</th><th title="What positions are a multiple of in backtests. 0 is any size">Smallest lot</th><th class="l">Shorts</th><th></th></tr></thead>
             <tbody>
               {#each draft.instruments as instrument, i (i)}
                 <tr>
                   <td><input class="symbol" bind:value={instrument.symbol} aria-label="Symbol" required /></td>
                   <td class="l"><select bind:value={instrument.class} aria-label="Market"><option value="stock">Stock</option><option value="forex">Forex</option><option value="commodity">Commodity</option></select></td>
                   <td><input class="mono" type="number" step="0.1" bind:value={instrument.cost_bps} aria-label="Cost" /></td>
+                  {#if instrument.class === "stock"}<td class="muted">None</td>{:else}<td><input class="mono" type="number" step="any" min="0" placeholder="0" bind:value={() => instrument.commission, (value) => (instrument.commission = value ?? undefined)} aria-label="Commission a lot" /></td>{/if}
                   <td><input class="mono" type="number" step="0.1" bind:value={instrument.financing_bps} aria-label="Financing" /></td>
                   {#if instrument.class === "stock"}<td class="muted" colspan="2">Any size</td>{:else}
                   <td><input class="mono" type="number" step="any" min="0.001" placeholder="usual" bind:value={instrument.lot_units} aria-label="Units in a lot" /></td>

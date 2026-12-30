@@ -69,14 +69,24 @@ impl AssetClass {
     }
 }
 
-/// What it costs to trade, in hundredths of a percent.
+fn nothing(amount: &f64) -> bool {
+    *amount == 0.0
+}
+
+/// What it costs to trade, in hundredths of a percent where nothing else is said.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Costs {
-    /// Spread, commission and slippage, per side.
+    /// Spread, commission and slippage, per side. For an order whose spread MetaTrader knows, that one counts instead.
     pub cost_bps: f64,
     /// Per trading day that a position is open.
     #[serde(default)]
     pub financing_bps: f64,
+    /// What the broker takes for each lot of an order besides, in the currency of the price.
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub commission: f64,
+    /// `cost_bps` counts for every order, because the user tries that number. Never a setting.
+    #[serde(skip)]
+    pub fixed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -189,6 +199,9 @@ pub struct Candle {
     /// Shown on the chart, never used by the rule. Zero where the market reports none, as forex does.
     #[serde(default)]
     pub volume: f64,
+    /// What buying cost more than selling when the candle opened, in the price's currency. None where the market didn't say.
+    #[serde(skip)]
+    pub spread: Option<f64>,
 }
 
 impl Candle {
@@ -200,12 +213,18 @@ impl Candle {
         if high < open.max(close).max(low) || low > open.min(close) {
             return Err(DomainError::InvalidCandle(format!("{time}: high and low don't hold open and close")));
         }
-        Ok(Self { time, open, high, low, close, volume: 0.0 })
+        Ok(Self { time, open, high, low, close, volume: 0.0, spread: None })
     }
 
     /// A figure that makes no sense counts as none reported.
     pub fn with_volume(mut self, volume: f64) -> Self {
         self.volume = if volume.is_finite() && volume > 0.0 { volume } else { 0.0 };
+        self
+    }
+
+    /// None at all, or one that makes no sense, counts as not known: a cost left out would make a test look too good.
+    pub fn with_spread(mut self, spread: Option<f64>) -> Self {
+        self.spread = spread.filter(|s| s.is_finite() && *s > 0.0 && *s < self.open);
         self
     }
 
@@ -231,6 +250,7 @@ impl Candle {
             low: self.low * ratio,
             close: self.close * ratio,
             volume: self.volume / ratio,
+            spread: self.spread.map(|s| s * ratio),
             ..self
         }
     }
@@ -265,12 +285,14 @@ impl Series {
     }
 
     /// Together with the `older` candles that this one lacks. Where both have one, this one's counts. After a split a source gives
-    /// a share's whole history in the new prices, so what only the older one has is brought to them.
+    /// a share's whole history in the new prices, so what only the older one has is brought to them. That goes for a spread too.
     pub fn with_older(self, older: Self) -> Self {
         let split = self.0.iter().find_map(|new| Some((new, older.at(new.time)?))).and_then(|(new, before)| new.split_since(before));
-        let mut all = self.0;
+        let older = Self(older.0.into_iter().map(|c| split.map_or(c, |ratio| c.times(ratio))).collect());
+        let known = |c: Candle| Candle { spread: c.spread.or_else(|| older.at(c.time)?.spread), ..c };
+        let mut all: Vec<Candle> = self.0.into_iter().map(known).collect();
         // Of two at the same time the first stays.
-        all.extend(older.0.into_iter().map(|c| split.map_or(c, |ratio| c.times(ratio))));
+        all.extend(older.0);
         Self::new(all)
     }
 
@@ -436,9 +458,11 @@ mod tests {
         let today: Vec<_> = wave(100).candles().iter().map(|c| c.with_volume(1000.0)).collect();
         // As they were stored before each share became four, before three became two, and before ten became one.
         for ratio in [0.25, 2.0 / 3.0, 10.0] {
-            let before = Series::new(today[..70].iter().map(|c| c.times(1.0 / ratio)).collect());
+            let before = Series::new(today[..70].iter().map(|c| c.with_spread(Some(0.5)).times(1.0 / ratio)).collect());
             let joined = Series::new(today[60..].to_vec()).with_older(before);
             assert_eq!(joined.len(), 100);
+            assert!(joined.candles()[..70].iter().all(|c| (c.spread.unwrap() - 0.5).abs() < 1e-9));
+            assert!(joined.candles()[70..].iter().all(|c| c.spread.is_none()));
             for (is, should) in joined.candles().iter().zip(&today) {
                 assert_eq!(is.time, should.time);
                 for (is, should) in [(is.open, should.open), (is.close, should.close), (is.volume, should.volume)] {

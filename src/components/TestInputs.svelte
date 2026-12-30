@@ -5,6 +5,8 @@
   import type * as T from "../lib/types";
   import NumberField from "./NumberField.svelte";
 
+  type Cost = "cost_bps" | "commission" | "financing_bps";
+
   // `costs` are those of the settings, unless each instrument has its own.
   let { desk, rules, own, rotation, costs, result, instrument, tested, shortless, onchange, onedit, savecosts }: {
     desk: Desk;
@@ -12,7 +14,7 @@
     own: boolean;
     /** The rotation itself is tested, so only the money, its costs and how many funds it holds count. */
     rotation: boolean;
-    costs: Pick<T.Instrument, "cost_bps" | "financing_bps"> | null;
+    costs: Pick<T.Instrument, Cost> | null;
     /** The last test. */
     result: T.Backtest | T.Together | null;
     /** The only one tested. Null is several. */
@@ -48,7 +50,7 @@
     shorts: trial.terms.short !== undefined,
     lots: trial.terms.smallest_lot !== undefined,
     rotation: trial.terms.hold !== undefined,
-    costs: trial.terms.cost_bps !== undefined || trial.terms.financing_bps !== undefined,
+    costs: trial.terms.cost_bps !== undefined || trial.terms.commission !== undefined || trial.terms.financing_bps !== undefined,
   });
   const followers = $derived(tried && !own ? settings.instruments.filter((i) => i.strategy === tried).map((i) => i.symbol) : []);
 
@@ -142,10 +144,23 @@
     if (!short.length) return "Other positions had taken the room for it.";
     return `One would take ${new Intl.ListFormat("en-GB").format(short)}, or an account about ${up(t.worth / t.allowed)} times as large.`;
   }
-  const COSTS: ["cost_bps" | "financing_bps", string, string][] = [
-    ["cost_bps", "Each order, bps", "Paid to open and again to close. 10 bps is 0.10%"],
-    ["financing_bps", "Overnight, bps a day", "For holding a position. Counted per trading day, so 2.4 bps is about 6% a year"],
-  ];
+  /** The orders whose spread MetaTrader told. Null while there are none. */
+  const spreads = $derived(result?.stats && result.spreads.known ? result.spreads : null);
+  const bps = (value: number) => Math.round(value * 100) / 100;
+  /** The currency of the price, where all have the same. */
+  const currency = $derived.by(() => {
+    const all = new Set(lotted.map((i) => i.symbol.split("/")[1] ?? "USD"));
+    return all.size === 1 ? `, ${[...all][0]}` : "";
+  });
+  /** Those that count in this test, with what counts while nothing is typed. */
+  const paid = $derived.by(() => {
+    const all: [Cost, string, string, number | undefined, number][] = [
+      ["cost_bps", "Each order, bps", "Paid to open and again to close. 10 bps is 0.10%", spreads ? bps(spreads.average_bps) : costs?.cost_bps, spreads ? 0.1 : 1],
+      ["commission", `Commission a lot${currency}`, "What the broker takes for each lot, to open and again to close, in the currency of the price. It comes on top of the spread", costs ? (costs.commission ?? 0) : undefined, 0.5],
+      ["financing_bps", "Overnight, bps a day", "For holding a position. Counted per trading day, so 2.4 bps is about 6% a year", costs?.financing_bps, 0.1],
+    ];
+    return all.filter(([key]) => key === "cost_bps" || (!rotation && (key !== "commission" || lotted.length > 0)));
+  });
 
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -172,8 +187,9 @@
     else trial.terms.smallest_lot = value;
     onchange();
   }
-  function setCost(key: "cost_bps" | "financing_bps", value: number) {
-    if (value === costs?.[key]) delete trial.terms[key];
+  function setCost(key: Cost, value: number) {
+    // The same number for every order is something else than the spread of each.
+    if (value === (costs?.[key] ?? (costs ? 0 : undefined)) && !(key === "cost_bps" && spreads)) delete trial.terms[key];
     else trial.terms[key] = value;
     onchange();
   }
@@ -188,6 +204,7 @@
     else if (what !== "costs") delete trial.terms[what];
     else {
       delete trial.terms.cost_bps;
+      delete trial.terms.commission;
       delete trial.terms.financing_bps;
     }
     onchange();
@@ -228,7 +245,8 @@
       delete trial.terms[what];
     } else if (savecosts) {
       if (!(await desk.keep(savecosts))) return;
-      if (trial.terms.cost_bps === costs?.cost_bps) delete trial.terms.cost_bps;
+      if (trial.terms.cost_bps === costs?.cost_bps && !spreads) delete trial.terms.cost_bps;
+      if (trial.terms.commission === costs?.commission) delete trial.terms.commission;
       if (trial.terms.financing_bps === costs?.financing_bps) delete trial.terms.financing_bps;
     }
     onchange();
@@ -357,8 +375,23 @@
   {/if}
   {@render head("Costs", "costs", savecosts !== null)}
   <div class="box">
-    <p class="muted part">{costs ? "Grey is the usual cost." : "Each instrument has its own."} A number you set stays for whatever you test.</p>
-    {#each COSTS.filter(([key]) => !rotation || key === "cost_bps") as [key, name, hint] (key)}{@render field(name, hint, trial.terms[key], costs?.[key], key === "cost_bps" ? 1 : 0.1, (value) => setCost(key, value))}{/each}
+    <p class="muted part">{costs ? "Grey is what counts without a number of yours." : "Each instrument has its own."} A number you set stays for whatever you test.</p>
+    {#each paid as [key, name, hint, usual, step] (key)}
+      {@render field(name, hint, trial.terms[key], usual, step, (value) => setCost(key, value))}
+      {#if key === "cost_bps" && spreads}
+        {#if trial.terms.cost_bps !== undefined}
+          <p class="muted does">Every order pays this. Reset has {spreads.known === spreads.orders ? "each" : `${spreads.known} of ${spreads.orders}`} pay the spread of its time again.</p>
+        {:else}
+          <p class="muted does">{spreads.known === spreads.orders ? "Every order pays" : `${spreads.known} of ${spreads.orders} orders pay`} the spread that MetaTrader had at its time, {bps(spreads.average_bps)} bps on average.</p>
+          {#if spreads.known < spreads.orders}
+            <p class="does" role="status">
+              <strong>{spreads.orders - spreads.known} {spreads.orders - spreads.known === 1 ? "order pays" : "orders pay"} {costs ? `the usual ${costs.cost_bps} bps` : "their usual cost"}.</strong>
+              {#if spreads.since && result?.trades[0] && result.trades[0].entry_time < spreads.since}MetaTrader’s spreads start in {monthYear(spreads.since)}. For older ones, choose Tools, Options, Charts there, set Max bars in chart to Unlimited and restart it.{:else}MetaTrader had no spread for them.{/if}
+            </p>
+          {/if}
+        {/if}
+      {/if}
+    {/each}
   </div>
   <p class="muted note">Changes count for this test only, until you save them.</p>
 </aside>
