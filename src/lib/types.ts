@@ -292,6 +292,7 @@ export interface Backtest {
   default_stops: number;
   /** Signals that opened nothing, because the smallest lot was too much. */
   too_small: TooSmall[];
+  reached: Reached;
 }
 
 /** The smallest lot of an instrument, at the last candle of a test. */
@@ -318,6 +319,16 @@ export interface TooSmall {
   /** The smallest lot, and what it would have lost at the stop, in percent of the account. */
   worth_pct: number;
   risk_pct: number;
+}
+
+/** How far all positions together went towards their limits. A limit that is never reached does nothing. */
+export interface Reached {
+  /** The most that they were worth, in percent of the account. Nothing is borrowed up to 100. */
+  account_pct: number;
+  /** The most that they would have lost at their stops. */
+  risk_pct: number;
+  /** The most leverage that a broker may give on any instrument here. */
+  lent: number;
 }
 
 /** The user's three limits, and the account with its leverage. */

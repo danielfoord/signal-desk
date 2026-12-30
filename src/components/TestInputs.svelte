@@ -74,11 +74,39 @@
   });
   const lent = $derived(result?.stats ? result.default_stops : 0);
 
+  const short = (value: number) => String(Math.round(value * 10) / 10);
+  const MOST_RISK = 10;
+
+  /** Why a limit does nothing in this test, and what it would take. Empty if it does something. */
+  function idle(limit: T.Limit): string {
+    if (!held || !signals || held.some((h) => h.by.includes(limit))) return "";
+    const { sizing, reached } = result!;
+    // What goes for most of the trades.
+    const { asks_pct } = held.reduce((a, b) => (b.signals > a.signals ? b : a));
+    if (limit === "risk") return "Other limits stop every trade before this one does.";
+    if (limit === "most") return `At ${short(sizing.risk_pct)}% risk a position is about ${short(asks_pct)}% of the account, so this only counts below that.`;
+    if (limit === "total") return `All positions together risk ${short(reached.risk_pct)}% at most, so this only counts below that.`;
+    if (reached.account_pct > 100) return `Your positions reach ${short(reached.account_pct / 100)}× the account, so more than that changes nothing.`;
+    const why = `It counts once your positions together are worth more than the account. They reach ${short(reached.account_pct)}% of it.`;
+    // All sizes have to grow by this much to fill the account.
+    const more = 100 / reached.account_pct;
+    const size = Math.min(asks_pct, sizing.most_pct) * more;
+    const risk = (sizing.risk_pct * size) / asks_pct;
+    if (risk > MOST_RISK) return `${why} With stops this far away it can’t: that takes ${short(risk)}% risk per trade, and ${MOST_RISK}% is the most.`;
+    const takes = [
+      size > sizing.most_pct && `Largest position over ${short(size)}%`,
+      risk > sizing.risk_pct && `Risk per trade over ${short(risk)}%`,
+      reached.risk_pct * more > sizing.total_pct && `Risk of all positions over ${short(reached.risk_pct * more)}%`,
+    ].filter((limit) => limit !== false);
+    return `${why} That takes ${new Intl.ListFormat("en-GB").format(takes)}.`;
+  }
+
   /** What a limit does in this test. The smallest one counts, so raising another changes nothing, and without this that looks broken. */
   function does(limit: T.Limit): string {
     if (!held || !signals) return "";
     const here = held.filter((h) => h.by.includes(limit));
-    if (!here.length) return "Not reached: raising it changes nothing.";
+    if (!here.length) return "";
+    if (limit === "account" && result!.sizing.leverage >= result!.reached.lent) return `UK brokers lend no more than ${result!.reached.lent}× here, so more changes nothing.`;
     // What goes for most of the trades it holds back.
     const most = here.reduce((a, b) => (b.signals > a.signals ? b : a));
     if (most.by.length === 1) return most.signals === signals ? "Holds back every trade." : `Holds back ${most.signals} of ${signals} trades by itself.`;
@@ -278,10 +306,11 @@
             The stops are so close that {capped.risk}% risk needs {capped.asks > 100 ? "more than the whole account" : `about ${capped.asks}% of the account`} in one trade. Largest position stops it at {capped.most}%.
           {/if}
         </p>
+      {:else if idle(limit)}<p class="muted does"><strong>{limit === "account" && sizing.leverage > 1 && result!.reached.account_pct > 100 ? "Not reached." : "Does nothing here."}</strong> {idle(limit)}</p>
       {:else if does(limit)}<p class="muted does">{does(limit)}</p>{/if}
     {/each}
     {#if signals}<p class="muted does">The smallest of the four sets the size of a trade.</p>{/if}
-    {#if sizing.leverage > 1}
+    {#if sizing.leverage > 1 && (!result?.stats || result.reached.account_pct > 100)}
       <p class="muted does">UK brokers lend up to 30× on major currencies, 20× on other currencies and gold, 10× on other commodities and 5× on shares. The test goes no further.</p>
       {#if lost}<p class="does" role="status"><strong>The broker closed {lost} {lost === 1 ? "position" : "positions"}.</strong> The account was down to half the margin {lost === 1 ? "it" : "they"} needed.</p>{/if}
       {#if free.length}
@@ -345,6 +374,7 @@
   .was { display: block; }
   .does { margin: 0 0 8px; }
   .does button { margin-top: 4px; }
+  .does strong { color: var(--ink); }
   .part { margin: 8px 0 4px; }
   .do { display: flex; gap: 10px; }
   .note { padding: 0 10px; }

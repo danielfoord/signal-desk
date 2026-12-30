@@ -107,7 +107,7 @@ it("says which limit holds the trades back, and when a change made no difference
   const { asked } = await open();
   const inputs = () => screen.getByRole("complementary", { name: "Inputs" }).textContent!;
   // 1% at a stop of 8% is a position of 12.5%, which is under the largest.
-  expect(inputs()).toMatch(/Risk per trade %\s*Holds back every trade\.\s*Largest position %\s*Not reached: raising it changes nothing\./);
+  expect(inputs()).toMatch(/Risk per trade %\s*Holds back every trade\.\s*Largest position %\s*Does nothing here\. At 1% risk a position is about 12\.5% of the account, so this only counts below that\./);
   expect(screen.queryByText("No figure changed.")).toBeNull();
   await type("Largest position %", "40");
   await asked(3);
@@ -157,7 +157,7 @@ it("tests leverage, and says what it is held back by, what it costs and what the
   const { api, backtest } = await open();
   const inputs = () => screen.getByRole("complementary", { name: "Inputs" }).textContent!;
   // A position of 12.5% needs nothing borrowed.
-  expect(inputs()).toMatch(/Leverage ×\s*Not reached: raising it changes nothing\./);
+  expect(inputs()).toMatch(/Leverage ×\s*Does nothing here\. It counts once your positions together are worth more than the account\. They reach 12\.5% of it\./);
   await type("Risk per trade %", "20");
   await type("Largest position %", "400");
   await type("Leverage ×", "2");
@@ -174,6 +174,37 @@ it("tests leverage, and says what it is held back by, what it costs and what the
   expect(screen.getByRole("region", { name: "Trades" }).textContent).toContain("by broker");
   await click("Save position size");
   await waitFor(async () => expect((await api.settings()).sizing.leverage).toBe(5));
+});
+
+it("says why leverage does nothing and what it would take, and is right about that", async () => {
+  const { api } = await open();
+  const inputs = () => screen.getByRole("complementary", { name: "Inputs" }).textContent!;
+  await type("Leverage ×", "5");
+  expect(await screen.findByText("No figure changed.")).toBeTruthy();
+  await type("Largest position %", "5");
+  await waitFor(() => expect(inputs()).toContain("They reach 5% of it. That takes Largest position over 100%, Risk per trade over 8% and Risk of all positions over 8%."));
+  // What brokers lend is beside the point until something is borrowed.
+  expect(inputs()).not.toContain("UK brokers lend");
+  await type("Largest position %", "110");
+  await type("Risk per trade %", "8.8");
+  await type("Risk of all positions %", "9");
+  await waitFor(() => expect(inputs()).toMatch(/Leverage × ?was 1\s*Not reached\. Your positions reach 1\.1× the account, so more than that changes nothing\./));
+  await type("Leverage ×", "1");
+  await waitFor(() => expect(inputs()).toMatch(/Leverage ×\s*Raise Largest position|Leverage ×\s*Raise Risk per trade|Leverage ×\s*Holds back/));
+  // Stops can be too far away for it.
+  const { backtest } = api;
+  api.backtest = async (...of) => ({ ...(await backtest(...of)), held_back: [{ by: ["risk"], signals: 1, asks_pct: 5 }], reached: { account_pct: 5, risk_pct: 1, lent: 5 } });
+  await click("Put back position size");
+  await waitFor(() => expect(inputs()).toContain("With stops this far away it can’t: that takes 20% risk per trade, and 10% is the most."));
+});
+
+it("says where more leverage than brokers lend changes nothing", async () => {
+  await open();
+  const inputs = () => screen.getByRole("complementary", { name: "Inputs" }).textContent!;
+  await type("Risk per trade %", "80");
+  await type("Largest position %", "900");
+  await type("Leverage ×", "6");
+  await waitFor(() => expect(inputs()).toContain("UK brokers lend no more than 5× here, so more changes nothing."));
 });
 
 it("says which trades got the default stop, and tests another one", async () => {

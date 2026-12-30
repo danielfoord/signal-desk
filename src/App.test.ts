@@ -263,6 +263,22 @@ describe("the window", () => {
     expect((await api.settings()).sizing).toEqual({ risk_pct: 0.5, most_pct: 20, total_pct: 5, stop_pct: 5, leverage: 1 });
   });
 
+  it("says which limits do nothing beside the others, before they are saved", async () => {
+    await open();
+    await click("Settings");
+    const type = async (name: string, value: string) => fireEvent.input(await screen.findByLabelText(name), { target: { value } });
+    const said = () => screen.queryAllByText("Does nothing with these limits.").map((e) => e.parentElement!.textContent);
+    await type("Largest position (%)", "5");
+    await type("Risk of all positions (%)", "100");
+    expect(said()).toEqual([
+      expect.stringContaining("3 instruments at 1% risk are 3% at most, so this only counts below that."),
+      expect.stringContaining("3 instruments at 5% each are 15% at most. That takes a largest position over 33.3%"),
+    ]);
+    await type("Largest position (%)", "40");
+    await type("Risk of all positions (%)", "2");
+    expect(said()).toEqual([]);
+  });
+
   it("saves settings and keys", async () => {
     const api = await open();
     await click("Settings");

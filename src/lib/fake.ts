@@ -151,14 +151,20 @@ export function fakeApi(now = Date.now()): Api {
     const stops: [T.Limit, number][] = [["risk", sizing.risk_pct / 0.08], ["most", sizing.most_pct], ["account", 100 * sizing.leverage]];
     const least = Math.min(...stops.map(([, pct]) => pct));
     const by = stops.filter(([, pct]) => pct <= least * 1.1).map(([limit]) => limit);
+    const reached: T.Reached = {
+      account_pct: symbols.length * Math.min(sizing.risk_pct / 0.08, sizing.most_pct),
+      risk_pct: symbols.length * Math.min(sizing.risk_pct, sizing.most_pct * 0.08),
+      lent: 5,
+    };
     return {
       held_back: [{ by, signals: symbols.length, asks_pct: sizing.risk_pct / 0.08 }] as T.HeldBack[],
       default_stops: 0,
+      reached,
       goes_short: true,
       sizing,
       lots,
       too_small,
-      stats: { ...stats, ...(does ? {} : { trades: 0, cagr_pct: 0 }), total_return_pct: 1.6 * does, max_drawdown_pct: 1.9 * does, most_leverage: sizing.leverage > 1 ? 0.8 * sizing.leverage : 0.4 },
+      stats: { ...stats, ...(does ? {} : { trades: 0, cagr_pct: 0 }), total_return_pct: 1.6 * does, max_drawdown_pct: 1.9 * does, most_leverage: does ? Math.min(reached.account_pct / 100, sizing.leverage) : 0 },
       without_stop: 0,
       trades: positions.map(({ symbol, stake, lots }) => ({
         symbol,
@@ -176,7 +182,7 @@ export function fakeApi(now = Date.now()): Api {
         gain: stake * 0.032,
         open: false,
         // Five times the account is too much for it.
-        by_broker: sizing.leverage >= 5,
+        by_broker: sizing.leverage >= 5 && reached.account_pct > 100,
       })),
       curve,
       balance,
