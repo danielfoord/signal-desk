@@ -138,6 +138,8 @@ pub struct Feed {
     pub state: Feeding,
     /// The broker's server that the candles come from, while they do.
     pub server: Option<String>,
+    /// Whether each candle comes with its spread. The service of an older version of the app gives none.
+    pub spreads: bool,
 }
 
 /// The user's MetaTrader, where candles come from.

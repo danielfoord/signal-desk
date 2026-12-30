@@ -1,9 +1,10 @@
 //! Settings, secrets and getting candles.
 
 use crate::{
-    AppError, Desk,
+    AppError, Desk, PortError,
     ports::{Credential, Feed, Secret, SignInStep},
 };
+use chrono::TimeDelta;
 use signaldesk_domain::{
     DomainError,
     market::{Instrument, Series, Timeframe},
@@ -14,6 +15,8 @@ use signaldesk_domain::{
 const MOST: usize = 100_000;
 /// How many of the sample data there are.
 const MADE_UP: usize = 1500;
+/// How long after candles were fetched for their spreads they aren't fetched for them again.
+const ASK_AGAIN: TimeDelta = TimeDelta::minutes(10);
 
 impl Desk {
     pub fn settings(&self) -> Result<Settings, AppError> {
@@ -101,6 +104,21 @@ impl Desk {
         }
     }
 
+    /// The same for a backtest, which charges each order its spread. Where some aren't known, as in what an older version stored, the
+    /// candles are fetched again. If that fails, those there are will do.
+    pub(crate) fn series_to_test(&self, settings: &Settings, instrument: &Instrument, timeframe: Timeframe) -> Result<Series, AppError> {
+        let series = self.series_or_download(settings, instrument, timeframe)?;
+        if settings.sample_data || series.candles().iter().all(|c| c.spread.is_some()) || !self.market.feed().is_ok_and(|f| f.spreads) {
+            return Ok(series);
+        }
+        let now = self.clock.now();
+        let last = self.asked.lock().map_err(|e| PortError(e.to_string()))?.insert((instrument.symbol.clone(), timeframe), now);
+        if last.is_some_and(|last| now - last < ASK_AGAIN) || self.download(instrument, timeframe).is_err() {
+            return Ok(series);
+        }
+        self.series(settings, instrument, timeframe)
+    }
+
     /// Whether candles come from MetaTrader.
     pub fn metatrader(&self) -> Result<Feed, AppError> {
         Ok(self.market.feed()?)
@@ -135,7 +153,7 @@ mod tests {
     use super::*;
     use crate::{
         Terms, Tested,
-        fakes::{World, desk},
+        fakes::{World, buy_and_stop, desk},
         ports::Feeding,
     };
     use chrono::Datelike;
@@ -212,8 +230,8 @@ mod tests {
     #[test]
     fn the_service_is_added_to_metatrader_and_started_there() {
         let (desk, _) = desk(World::default());
-        assert_eq!(desk.metatrader().unwrap(), Feed { state: Feeding::Missing, server: None });
-        assert_eq!(desk.add_to_metatrader().unwrap(), Feed { state: Feeding::Off, server: None });
+        assert_eq!(desk.metatrader().unwrap(), Feed { state: Feeding::Missing, server: None, spreads: false });
+        assert_eq!(desk.add_to_metatrader().unwrap(), Feed { state: Feeding::Off, server: None, spreads: false });
     }
 
     #[test]
@@ -256,6 +274,40 @@ mod tests {
         // Now they are there, so nothing is asked for.
         world.fail_fetch(symbol.as_str());
         assert!(test(Timeframe::M30).is_ok() && test(Timeframe::M5).is_err());
+    }
+
+    #[test]
+    fn a_backtest_fetches_candles_again_for_the_spreads_they_lack() {
+        let (desk, world) = desk(World::default());
+        let symbol = &desk.settings().unwrap().instruments[0].symbol;
+        let rules = buy_and_stop();
+        let test = |terms: Terms| desk.backtest(symbol, Timeframe::D1, None, Tested::Own(&rules), &terms).unwrap().report;
+        // MetaTrader's part of an older version gives none, so nothing is fetched again.
+        let before = test(Terms::default());
+        assert!(before.spreads.orders > 0 && before.spreads.known == 0);
+        world.spread(0.5);
+        let after = test(Terms::default());
+        assert_eq!(after.spreads.known, after.spreads.orders);
+        assert!(after.stats != before.stats);
+        // A cost that is tried counts in place of them.
+        let tried = Terms { cost_bps: Some(desk.settings().unwrap().instruments[0].costs.cost_bps), ..Terms::default() };
+        assert_eq!(test(tried).stats, before.stats);
+    }
+
+    #[test]
+    fn candles_whose_spreads_cant_be_had_are_tested_without_and_not_asked_for_each_time() {
+        let (desk, world) = desk(World::default());
+        let symbol = &desk.settings().unwrap().instruments[0].symbol;
+        let rules = buy_and_stop();
+        let known = || desk.backtest(symbol, Timeframe::D1, None, Tested::Own(&rules), &Terms::default()).unwrap().report.spreads.known;
+        assert_eq!(known(), 0);
+        world.spread(0.5);
+        world.fail_fetch(symbol.as_str());
+        assert_eq!(known(), 0);
+        world.fetch_all();
+        assert_eq!(known(), 0);
+        world.wait(1);
+        assert!(known() > 0);
     }
 
     #[test]

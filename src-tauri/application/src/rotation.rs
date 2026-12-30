@@ -83,7 +83,7 @@ fn changes(before: &[Symbol], now: &[Symbol]) -> Vec<Change> {
 
 impl Desk {
     pub(crate) fn fund(symbol: &Symbol, cost_bps: f64) -> Instrument {
-        let costs = Costs { cost_bps, financing_bps: 0.0 };
+        let costs = Costs { cost_bps, ..Costs::default() };
         Instrument { symbol: symbol.clone(), class: AssetClass::Stock, strategy: None, short: None, costs, lots: Default::default() }
     }
 

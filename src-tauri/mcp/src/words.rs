@@ -72,8 +72,10 @@ pub struct Test {
     pub last: Option<usize>,
     #[serde(flatten)]
     pub limits: Limits,
-    /// Paid to open and again to close, in hundredths of a percent.
+    /// Paid to open and again to close, in hundredths of a percent. If left out, each order pays the spread that MetaTrader had at its time, and what the settings say where that isn't known.
     pub cost_bps: Option<f64>,
+    /// What the broker takes for each lot, to open and again to close, in the currency of the price. It comes on top.
+    pub commission: Option<f64>,
     /// For holding overnight, a trading day, in hundredths of a percent.
     pub financing_bps: Option<f64>,
     /// Whether it may go short.
@@ -91,6 +93,7 @@ impl Test {
             funds: self.limits.funds(settings),
             cost_bps: self.cost_bps,
             financing_bps: self.financing_bps,
+            commission: self.commission,
             short: self.short,
             smallest_lot: self.smallest_lot,
             ..Terms::default()
@@ -101,7 +104,7 @@ impl Test {
 /// The settings that can be changed from here.
 pub fn figures(s: &Settings) -> Value {
     let costs =
-        s.instruments.iter().map(|i| json!({ "symbol": i.symbol, "cost_bps": i.costs.cost_bps, "financing_bps": i.costs.financing_bps }));
+        s.instruments.iter().map(|i| json!({ "symbol": i.symbol, "cost_bps": i.costs.cost_bps, "commission": i.costs.commission, "financing_bps": i.costs.financing_bps }));
     json!({ "timeframe": s.timeframe, "sizing": s.sizing, "funds": s.funds, "costs": costs.collect::<Vec<_>>() })
 }
 
@@ -145,6 +148,7 @@ pub fn report(test: &Test, timeframe: Timeframe, view: &BacktestView) -> Value {
         "positions_without_a_stop": r.without_stop,
         "signals_under_the_smallest_lot": r.too_small,
         "held_back_by": r.held_back,
+        "spreads_from_metatrader": r.spreads,
         "caveat": view.caveat,
         "left_out": "Claude's reviews, past news blackouts and exchange rates",
     })

@@ -62,10 +62,12 @@ struct Changed {
     timeframe: Option<String>,
     #[serde(flatten)]
     limits: Limits,
-    /// The instrument that cost_bps and financing_bps are for.
+    /// The instrument that cost_bps, commission and financing_bps are for.
     symbol: Option<String>,
-    /// Paid to open and again to close, in hundredths of a percent.
+    /// Paid to open and again to close where MetaTrader gives no spread, in hundredths of a percent.
     cost_bps: Option<f64>,
+    /// What the broker takes for each lot, to open and again to close, in the currency of the price. It comes on top.
+    commission: Option<f64>,
     /// For holding overnight, a trading day, in hundredths of a percent.
     financing_bps: Option<f64>,
 }
@@ -142,7 +144,7 @@ impl Tools {
             "funds": s.funds,
             "instruments": s.instruments.iter().map(|i| json!({
                 "symbol": i.symbol, "class": i.class, "follows": i.strategy.as_deref().unwrap_or(BUILT_IN),
-                "cost_bps": i.costs.cost_bps, "financing_bps": i.costs.financing_bps, "can_short": i.can_short(),
+                "cost_bps": i.costs.cost_bps, "commission": i.costs.commission, "financing_bps": i.costs.financing_bps, "can_short": i.can_short(),
             })).collect::<Vec<_>>(),
             "strategies": s.strategies.iter().map(|r| json!({ "name": r.name, "written_as": kind(r) })).collect::<Vec<_>>(),
             "ready_made": rules::presets().into_iter().map(|r| r.name).filter(|n| !s.strategies.iter().any(|r| r.name == *n)).collect::<Vec<_>>(),
@@ -255,9 +257,12 @@ impl Tools {
                 for i in settings.instruments.iter_mut().filter(|i| i.symbol == of) {
                     i.costs.cost_bps = change.cost_bps.unwrap_or(i.costs.cost_bps);
                     i.costs.financing_bps = change.financing_bps.unwrap_or(i.costs.financing_bps);
+                    i.costs.commission = change.commission.unwrap_or(i.costs.commission);
                 }
             }
-            None if change.cost_bps.is_some() || change.financing_bps.is_some() => return Err("say which symbol the costs are for".into()),
+            None if [change.cost_bps, change.financing_bps, change.commission].iter().any(Option::is_some) => {
+                return Err("say which symbol the costs are for".into());
+            }
             None => {}
         }
         if settings == before {

@@ -5,7 +5,7 @@
 use crate::{
     DomainError,
     lots::{Lot, Rates},
-    market::{Candle, Instrument, Series, Symbol, Timeframe},
+    market::{Candle, Costs, Instrument, Series, Symbol, Timeframe},
     sizing::{Limit, Room, Size, Sizing},
     strategy::{Decided, Plan, Stance},
 };
@@ -130,6 +130,32 @@ pub struct Report {
     /// The signals that opened nothing because the smallest lot was too much, for each instrument that had any.
     pub too_small: Vec<TooSmall>,
     pub reached: Reached,
+    pub spreads: Spreads,
+}
+
+/// The orders whose spread the market told, by the candle they were filled in. They pay that one, unless the user tries a fixed cost.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+pub struct Spreads {
+    /// All orders, to open and to close.
+    pub orders: usize,
+    /// Those whose spread is known.
+    pub known: usize,
+    /// When the first of those was filled.
+    pub since: Option<NaiveDateTime>,
+    /// What the spread comes to for one of them, in hundredths of a percent of the price: half of it, as only buying pays it.
+    pub average_bps: f64,
+}
+
+impl Spreads {
+    fn count(&mut self, bar: &Candle) {
+        self.orders += 1;
+        if let Some(spread) = bar.spread {
+            let half = spread / bar.open / 2.0 * 10_000.0;
+            self.average_bps += (half - self.average_bps) / (self.known + 1) as f64;
+            self.known += 1;
+            self.since = self.since.or(Some(bar.time));
+        }
+    }
 }
 
 /// The signals of one instrument whose positions came to less than its smallest lot. They aren't offered again. The figures are
@@ -311,6 +337,33 @@ impl<'a> Runner<'a> {
         self.candles.get(self.at).filter(|c| c.time == now)
     }
 
+    /// What an order in this candle costs for each unit, in the price's currency. Prices are those to sell at, so only buying pays
+    /// the spread. The commission comes on top.
+    fn cost(&self, bar: &Candle, price: f64, buys: bool) -> f64 {
+        let Costs { cost_bps, fixed, commission, .. } = self.instrument.costs;
+        let commission = self.instrument.units().map_or(0.0, |units| commission / units);
+        commission
+            + match bar.spread.filter(|_| !fixed) {
+                Some(spread) => {
+                    if buys {
+                        spread
+                    } else {
+                        0.0
+                    }
+                }
+                None => cost_bps / 10_000.0 * price,
+            }
+    }
+
+    /// Has the open position pay for closing it in this candle.
+    fn pay_to_close(&mut self, bar: &Candle, price: f64) {
+        let Some(side) = self.position.as_ref().map(|p| p.side) else { return };
+        let cost = self.cost(bar, price, side == Stance::Short);
+        if let Some(p) = &mut self.position {
+            p.paid += cost / p.entry_price;
+        }
+    }
+
     /// How it is traded, and what one lot is worth in pounds at this price. None where any size will do.
     fn lot(&self, now: NaiveDateTime, price: f64) -> Option<(Lot, f64)> {
         let (lot, rate) = (self.instrument.lot()?, self.rates?.at(now)?);
@@ -416,6 +469,7 @@ pub(crate) struct Outcome {
     pub(crate) default_stops: usize,
     pub(crate) too_small: Vec<TooSmall>,
     pub(crate) reached: Reached,
+    pub(crate) spreads: Spreads,
 }
 
 fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds: &Funds) -> Outcome {
@@ -442,10 +496,9 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
             if r.wanted[r.at - 1].0 == r.said {
                 continue;
             }
-            if let Some(p) = &mut r.position {
-                p.paid += r.instrument.costs.cost_bps / 10_000.0 * bar.open / p.entry_price;
-            }
+            r.pay_to_close(bar, bar.open);
             if let Some((trade, gain)) = r.close(bar.time, bar.open, false) {
+                outcome.spreads.count(bar);
                 settled += gain;
                 outcome.trades.push(trade);
             }
@@ -504,6 +557,8 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
                 room.take(size, leverage);
                 open_pct += size.position_pct;
             }
+            outcome.spreads.count(bar);
+            let paid = r.cost(bar, bar.open, target == Stance::Long) / bar.open;
             r.position = Some(Position {
                 side: target,
                 entry_time: bar.time,
@@ -512,14 +567,18 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
                 entry_equity: worth.max(0.0),
                 size,
                 lots,
-                paid: r.instrument.costs.cost_bps / 10_000.0,
+                paid,
             });
         }
         if let Some(part) = closed_out_at(runners, now, settled, sizing) {
             for r in runners.iter_mut() {
                 let price = r.on_the_way(now, part);
-                if let Some(p) = &mut r.position {
-                    p.paid += r.instrument.costs.cost_bps / 10_000.0 * price / p.entry_price;
+                // One without a candle now closes at its last price, with the spread of then.
+                if let Some(bar) = r.opening(now).or_else(|| r.candles.get(r.at.checked_sub(1)?)) {
+                    r.pay_to_close(bar, price);
+                    if r.position.is_some() {
+                        outcome.spreads.count(bar);
+                    }
                 }
                 if let Some((trade, gain)) = r.close(now, price, false) {
                     settled += gain;
@@ -648,6 +707,7 @@ impl Outcome {
             too_small,
             reached,
             most_leverage,
+            spreads,
             ..
         } = self;
         if returns.is_empty() {
@@ -693,7 +753,7 @@ impl Outcome {
             largest_position_pct: trades.iter().filter_map(|t| t.size).fold(0.0, |most, s| most.max(s.position_pct)),
             most_leverage,
         };
-        Report { stats: Some(stats), without_stop, trades, curve, balance, held_back, default_stops, too_small, reached }
+        Report { stats: Some(stats), without_stop, trades, curve, balance, held_back, default_stops, too_small, reached, spreads }
     }
 }
 
@@ -734,7 +794,7 @@ mod tests {
             class: AssetClass::Forex,
             strategy: None,
             short: None,
-            costs: Costs { cost_bps, financing_bps },
+            costs: Costs { cost_bps, financing_bps, ..Costs::default() },
             lots: Default::default(),
         }
     }
@@ -886,6 +946,34 @@ mod tests {
         assert!(paid_stats.total_return_pct < free_stats.total_return_pct);
         assert!(!free.trades[0].open);
         assert!(close(free_stats.buy_hold_pct, -10.0));
+    }
+
+    #[test]
+    fn an_order_pays_the_spread_of_its_time_and_only_when_it_buys() {
+        let candle = |i: i64, price: f64, spread| Candle::new(day(i), price, price, price, price).unwrap().with_spread(spread);
+        // In at 100 and out at 110, where the spread is another.
+        let of = |spreads: [Option<f64>; 2], side, costs: Costs| {
+            let s = Series::new(vec![candle(0, 100.0, None), candle(1, 100.0, spreads[0]), candle(2, 110.0, spreads[1])]);
+            let traded = Instrument { costs, ..instrument(0.0, 0.0) };
+            simulate(&s, &with(100.0, &[side, Stance::Flat, Stance::Flat]), &traded, Timeframe::D1, 1)
+        };
+        let usual = Costs { cost_bps: 100.0, ..Costs::default() };
+        let both = [Some(1.0), Some(2.2)];
+        let made = |r: &Report| r.trades[0].return_pct;
+        // A long buys when it opens and a short when it closes. The usual cost plays no part.
+        assert!(close(made(&of(both, Stance::Long, usual)), 9.0) && close(made(&of(both, Stance::Short, usual)), -12.2));
+        // Where one isn't known, that order pays the usual cost: 1% of 110.
+        assert!(close(made(&of([Some(1.0), None], Stance::Long, usual)), 7.9));
+        assert!(close(made(&of([None, None], Stance::Long, usual)), 7.9));
+        // A cost that the user tries counts for every order.
+        let tried = Costs { fixed: true, ..usual };
+        assert!(close(made(&of(both, Stance::Long, tried)), 7.9));
+        let told = of([None, Some(2.2)], Stance::Long, usual).spreads;
+        assert_eq!((told.orders, told.known, told.since), (2, 1, Some(day(2))));
+        // A commission of 50,000 for each lot of 100,000 units is 0.5 each way on top, whatever the spread is.
+        assert!(close(made(&of(both, Stance::Long, Costs { commission: 50_000.0, ..usual })), 8.0));
+        assert!(close(made(&of(both, Stance::Long, Costs { commission: 50_000.0, ..tried })), 6.9));
+        assert!(close(told.average_bps, 100.0) && close(of(both, Stance::Long, tried).spreads.average_bps, 75.0));
     }
 
     #[test]

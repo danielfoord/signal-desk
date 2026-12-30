@@ -52,7 +52,7 @@ impl Default for Settings {
             class,
             strategy: None,
             short: None,
-            costs: Costs { cost_bps, financing_bps },
+            costs: Costs { cost_bps, financing_bps, ..Costs::default() },
             lots: Lots::default(),
         };
         Self {
@@ -110,7 +110,7 @@ impl Settings {
             if let Some(name) = i.strategy.as_deref().filter(|name| !names.contains(name)) {
                 return fail(&format!("{} follows {name}, which is not among the strategies", i.symbol));
             }
-            if ![i.costs.cost_bps, i.costs.financing_bps].iter().all(|c| (0.0..=1000.0).contains(c)) {
+            if ![i.costs.cost_bps, i.costs.financing_bps, i.costs.commission].iter().all(|c| (0.0..=1000.0).contains(c)) {
                 return fail(&format!("{}: costs run from 0 to 1000", i.symbol));
             }
             if i.lots.units.is_some_and(|units| !(1e-3..=1e9).contains(&units)) {

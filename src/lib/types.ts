@@ -12,8 +12,11 @@ export type Secret = "webhook_url";
 export interface Instrument {
   symbol: string;
   class: AssetClass;
+  /** Counts where MetaTrader gives no spread. */
   cost_bps: number;
   financing_bps: number;
+  /** What the broker takes for each lot of an order besides, in the currency of the price. */
+  commission?: number;
   /** Whether it may go short. Without a say, stocks may not and the rest may. */
   short?: boolean | null;
   /** The name of the user's strategy it follows. Without one it is the built-in rule. */
@@ -158,9 +161,11 @@ export interface Terms {
   funds?: Funds;
   /** The numbers of the built-in rule. */
   built_in?: Settings["strategy"];
-  /** For every instrument in the test. */
+  /** For every order in the test, whatever its spread was. */
   cost_bps?: number;
+  /** For every instrument in the test. */
   financing_bps?: number;
+  commission?: number;
   /** Whether every instrument in the test may go short. */
   short?: boolean;
   /** The smallest lot of all of them but shares. 0 is any size. */
@@ -303,6 +308,18 @@ export interface Backtest {
   /** Signals that opened nothing, because the smallest lot was too much. */
   too_small: TooSmall[];
   reached: Reached;
+  spreads: Spreads;
+}
+
+/** The orders whose spread MetaTrader told. They pay that one, unless a fixed cost is tried. */
+export interface Spreads {
+  /** All of them, to open and to close. */
+  orders: number;
+  known: number;
+  /** When the first of those was filled. */
+  since: string | null;
+  /** What the spread comes to for one of them: half of it. */
+  average_bps: number;
 }
 
 /** The smallest lot of an instrument, at the last candle of a test. */
@@ -495,6 +512,8 @@ export interface Feed {
   state: "on" | "off" | "missing" | "not_found";
   /** The broker's server, while they do. */
   server: string | null;
+  /** Whether they come with their spreads. An older service in MetaTrader has none. */
+  spreads: boolean;
 }
 
 /** How far a sign-in is. The tool is only downloaded the first time; the number is in percent, if the size is known. */

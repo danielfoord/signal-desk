@@ -56,11 +56,14 @@ pub struct Terms {
     /// The numbers of the built-in rule.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub built_in: Option<Strategy>,
-    /// The costs of every instrument in the test.
+    /// What every order in the test costs, whatever its spread was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_bps: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub financing_bps: Option<f64>,
+    /// For each lot, on top of the others.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commission: Option<f64>,
     /// Whether every instrument in the test may go short.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub short: Option<bool>,
@@ -83,7 +86,9 @@ impl Terms {
             lots.smallest = self.smallest_lot.or(lots.smallest);
             *short = self.short.or(*short);
             costs.cost_bps = self.cost_bps.unwrap_or(costs.cost_bps);
+            costs.fixed = self.cost_bps.is_some();
             costs.financing_bps = self.financing_bps.unwrap_or(costs.financing_bps);
+            costs.commission = self.commission.unwrap_or(costs.commission);
         }
         settings.validate()?;
         Ok(settings)
@@ -241,7 +246,7 @@ impl Desk {
     ) -> Result<BacktestView, AppError> {
         let settings = terms.over(self.settings()?)?;
         let instrument = settings.instrument(symbol)?;
-        let candles = || self.series_or_download(&settings, instrument, timeframe);
+        let candles = || self.series_to_test(&settings, instrument, timeframe);
         let ready = self.prepare(&settings, instrument, timeframe, tested, candles)?;
         let (plan, series) = (ready.plan(), &ready.series);
         let warm_up = plan.warm_up();
@@ -295,6 +300,7 @@ impl Desk {
                 let funds = settings.rotation.symbols.iter().map(|s| {
                     let mut fund = Self::fund(s, settings.rotation.cost_bps);
                     fund.short = terms.short;
+                    fund.costs.fixed = terms.cost_bps.is_some();
                     fund.costs.financing_bps = terms.financing_bps.unwrap_or(fund.costs.financing_bps);
                     fund
                 });
@@ -305,7 +311,7 @@ impl Desk {
         let (mut ready, mut left_out) = (Vec::new(), Vec::new());
         for instrument in &instruments {
             let candles = || match group {
-                Group::Watchlist(_) => self.series_or_download(&settings, instrument, timeframe),
+                Group::Watchlist(_) => self.series_to_test(&settings, instrument, timeframe),
                 Group::Funds | Group::Rotation => Ok(self.fund_candles(&settings, &instrument.symbol, now)?),
             };
             match self.prepare(&settings, instrument, timeframe, tested, candles) {

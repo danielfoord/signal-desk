@@ -25,10 +25,13 @@ pub use reports::{Group, Terms, Tested};
 pub use rotation::{Change, RotationUpdate, RotationView, describe_rotation};
 pub use views::{BacktestView, ChartView, JournalRow, LeftOut, LotView, Mark, MemberView, ScorecardView, TogetherView, WatchRow};
 
+use chrono::NaiveDateTime;
 use ports::{
     Account, CalendarFeed, CalendarStore, CandleStore, Claude, Clock, Exporter, Journal, MarketData, Requests, RotationJournal, SampleData,
     Scripts, Secrets, SentimentStore, SettingsStore, Tools, Webhook,
 };
+use signaldesk_domain::market::{Symbol, Timeframe};
+use std::{collections::HashMap, sync::Mutex};
 
 /// Everything the use cases work with.
 pub struct Desk {
@@ -54,4 +57,9 @@ pub struct Desk {
     pub rotation_journal: Box<dyn RotationJournal>,
     /// Daily candles of the pound in other currencies.
     pub rate_candles: Box<dyn CandleStore>,
+    pub asked: Asked,
 }
+
+/// When candles were last fetched again for the spreads they lack. A backtest runs at every change of an input, and MetaTrader may
+/// not know them.
+pub type Asked = Mutex<HashMap<(Symbol, Timeframe), NaiveDateTime>>;

@@ -46,6 +46,8 @@ struct State {
     downloads: usize,
     closed: bool,
     feeding: Feeding,
+    /// The spread of the candles that are fetched, where MetaTrader gives it.
+    spread: Option<f64>,
     later: TimeDelta,
     fail_fetch: Option<String>,
     fail_webhook: bool,
@@ -84,6 +86,7 @@ impl Default for State {
             downloads: usize::MAX,
             closed: false,
             feeding: Feeding::Missing,
+            spread: None,
             later: TimeDelta::zero(),
             fail_fetch: None,
             fail_webhook: false,
@@ -224,6 +227,9 @@ impl World {
     pub fn close_metatrader(&self, closed: bool) {
         self.0.lock().unwrap().closed = closed;
     }
+    pub fn fetch_all(&self) {
+        self.0.lock().unwrap().fail_fetch = None;
+    }
     pub fn fail_fetch(&self, symbol: &str) {
         self.0.lock().unwrap().fail_fetch = Some(symbol.into());
     }
@@ -257,6 +263,11 @@ impl World {
     }
     pub fn reviewed_with_news(&self) -> bool {
         self.0.lock().unwrap().reviewed_with_news
+    }
+    /// MetaTrader runs with a service that gives this spread.
+    pub fn spread(&self, spread: f64) {
+        let mut state = self.0.lock().unwrap();
+        (state.feeding, state.spread) = (Feeding::On, Some(spread));
     }
     pub fn fail_webhook(&self) {
         self.0.lock().unwrap().fail_webhook = true;
@@ -330,8 +341,8 @@ impl MarketData for World {
         if self.0.lock().unwrap().closed { Err(PortError("MetaTrader: it is closed".into())) } else { Ok(()) }
     }
     fn feed(&self) -> Result<Feed, PortError> {
-        let state = self.0.lock().unwrap().feeding;
-        Ok(Feed { state, server: (state == Feeding::On).then(|| "Broker-Demo".into()) })
+        let State { feeding: state, spread, .. } = *self.0.lock().unwrap();
+        Ok(Feed { state, server: (state == Feeding::On).then(|| "Broker-Demo".into()), spreads: spread.is_some() })
     }
     fn add(&self) -> Result<(), PortError> {
         self.0.lock().unwrap().feeding = Feeding::Off;
@@ -349,7 +360,8 @@ impl MarketData for World {
         if count == 5000 {
             return Ok(fund(&instrument.symbol, self.now()));
         }
-        Ok(turning().candles().to_vec())
+        let spread = self.0.lock().unwrap().spread;
+        Ok(turning().candles().iter().map(|c| c.with_spread(spread)).collect())
     }
 }
 
@@ -603,6 +615,7 @@ pub fn desk(world: World) -> (Desk, World) {
         rotation_candles: Box::new(Funds(world.clone())),
         rotation_journal: Box::new(world.clone()),
         rate_candles: Box::new(Rates(world.clone())),
+        asked: Default::default(),
     };
     (desk, world)
 }
