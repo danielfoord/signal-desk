@@ -38,9 +38,12 @@ Claude gives its judgement and can only hold a new position back.
 | Leverage | How many times the account all positions together may be worth. 1 borrows nothing, and is what it is until the user changes it. |
 | Margin | The account's own money that a broker asks for with a position: a thirtieth of what it is worth for major currencies, a twentieth for other currencies and gold, a tenth for other commodities, a fifth for shares. |
 | Close-out | The broker closes every position once the account is down to half the margin they need. |
+| Lot | What forex and commodities are traded in: 100,000 units of a currency, 100 ounces of gold, 5,000 of silver, 1,000 barrels of oil. For any other commodity the user has to say. Shares have none. |
+| Smallest lot | What a position is a multiple of: 0.01 until the user says otherwise. 0 is any size. |
+| Rate | How much of the currency of a price £1 was, by the last daily close before. Only lots go by it. |
 | Funds | The money a backtest is made with: what the account starts with, and what is paid in each month. |
 | First £1 | What £1 that was in the account from the start became. What is paid in later is no gain, so this isn't the profit on all that was paid in. |
-| Terms | What one backtest takes in place of the settings: sizes, funds, costs, whether shorts are allowed, how many funds the rotation holds, or the built-in rule's numbers. It changes no signal until the user saves it. |
+| Terms | What one backtest takes in place of the settings: sizes, funds, costs, whether shorts are allowed, the smallest lot, how many funds the rotation holds, or the built-in rule's numbers. It changes no signal until the user saves it. |
 | Journal | Every signal made going forward. It is only added to. |
 | Scorecard | How journalled signals did, split by whether Claude agreed. |
 | Rotation | A few funds ranked once a month, of which the best are held in equal shares until the next. It is off until the user turns it on. |
@@ -58,7 +61,7 @@ Claude gives its judgement and can only hold a new position back.
 4. Backtests fill at the next bar's open and include costs. They leave out Claude and past blackouts.
    Their figures are those of the whole account, with every position sized by its stop. If any had no stop, because the default stop is 0, there are none.
    Gains stay in the account, so they compound. What is paid in is no gain, and waits in cash for the next position. Buying
-   and holding gets the same payments on the same days. Exchange rates are left out.
+   and holding gets the same payments on the same days. What exchange rates did to gains is left out.
 5. The scorecard judges only journalled signals. Nothing is backfilled.
 6. Sample data is never journalled.
 7. Code sees closed candles up to the one it decides, and nothing else: no files, no network, no clock. See
@@ -83,6 +86,10 @@ Claude gives its judgement and can only hold a new position back.
 14. With leverage a backtest watches the margin inside each candle, as if every position reached its worst price at the same
     time. After a close-out an instrument waits for its next signal. The account never goes below nothing. Interest is the
     overnight cost, paid on all of a position, and the screen says so where it is 0.
+15. A backtest rounds each position in forex or a commodity down to whole lots, after every limit on its size. One that comes to
+    less than the smallest lot isn't opened, isn't offered again, and is counted, with what the smallest lot would have taken.
+    Without a rate the instrument can't be tested, unless its smallest lot is 0. Signals and the figures beside a chart are in
+    percent of the account and know nothing of lots.
 
 ## Layers
 

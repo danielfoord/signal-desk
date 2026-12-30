@@ -40,6 +40,7 @@ struct State {
     /// What Claude was last asked to change.
     changed: Option<Rules>,
     rotation_candles: HashMap<Symbol, Series>,
+    rates: HashMap<Symbol, Series>,
     rotation: Vec<Entry>,
     /// Downloads that are let through before the plan's limit is reached.
     downloads: usize,
@@ -74,6 +75,7 @@ impl Default for State {
             conversions: Vec::new(),
             changed: None,
             rotation_candles: HashMap::new(),
+            rates: HashMap::new(),
             rotation: Vec::new(),
             downloads: usize::MAX,
             later: TimeDelta::zero(),
@@ -173,6 +175,14 @@ impl World {
     }
     pub fn stored(&self) -> usize {
         self.0.lock().unwrap().candles.len()
+    }
+    pub fn rates_stored(&self) -> Vec<String> {
+        self.0.lock().unwrap().rates.keys().map(|s| s.to_string()).collect()
+    }
+    /// One that was stored long ago.
+    pub fn put_rate(&self, pair: &str, rate: f64) {
+        let candle = Candle::new(start() - TimeDelta::days(100), rate, rate, rate, rate).unwrap();
+        self.0.lock().unwrap().rates.insert(Symbol::new(pair).unwrap(), Series::new(vec![candle]));
     }
     pub fn set_verdict(&self, verdict: Verdict) {
         self.0.lock().unwrap().verdict = verdict;
@@ -475,6 +485,19 @@ impl CandleStore for Funds {
     }
 }
 
+/// And so are the exchange rates.
+struct Rates(World);
+
+impl CandleStore for Rates {
+    fn load(&self, symbol: &Symbol, _: Timeframe) -> Result<Series, PortError> {
+        Ok(self.0.0.lock().unwrap().rates.get(symbol).cloned().unwrap_or_default())
+    }
+    fn save(&self, symbol: &Symbol, _: Timeframe, series: &Series) -> Result<(), PortError> {
+        self.0.0.lock().unwrap().rates.insert(symbol.clone(), series.clone());
+        Ok(())
+    }
+}
+
 impl RotationJournal for World {
     fn read(&self) -> Result<Vec<Entry>, PortError> {
         Ok(self.0.lock().unwrap().rotation.clone())
@@ -520,6 +543,7 @@ pub fn desk(world: World) -> (Desk, World) {
         scripts: Box::new(world.clone()),
         rotation_candles: Box::new(Funds(world.clone())),
         rotation_journal: Box::new(world.clone()),
+        rate_candles: Box::new(Rates(world.clone())),
     };
     (desk, world)
 }

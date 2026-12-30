@@ -247,6 +247,7 @@ impl Holding {
             size: Some(Size { stop: 0.0, position_pct: self.share_pct, risk_pct: self.share_pct }),
             account_pct: Some(self.account_pct),
             stake: Some(self.stake),
+            lots: None,
             gain: Some(self.gain),
             open,
             by_broker: false,

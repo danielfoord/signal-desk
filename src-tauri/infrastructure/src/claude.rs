@@ -637,6 +637,7 @@ mod tests {
             strategy: None,
             short: None,
             costs: Costs::default(),
+            lots: Default::default(),
         }
     }
 

@@ -66,6 +66,7 @@ pub fn desk(folder: &Path) -> Desk {
         scripts: Box::new(Rhai),
         rotation_candles: Box::new(CsvCandles::new(folder.join("rotation"))),
         rotation_journal: Box::new(JsonlRotation::new(folder.join("rotation.jsonl"))),
+        rate_candles: Box::new(CsvCandles::new(folder.join("rates"))),
     }
 }
 

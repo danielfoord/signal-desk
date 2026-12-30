@@ -282,6 +282,22 @@ mod tests {
     }
 
     #[test]
+    fn lots_are_kept_and_settings_from_before_them_have_the_usual_ones() {
+        use signaldesk_domain::lots::Lots;
+        let file = scratch("lots").join("settings.toml");
+        let store = TomlSettings::new(file.clone());
+        let mut settings = Settings::default();
+        store.save(&settings).unwrap();
+        assert!(!fs::read_to_string(&file).unwrap().contains("lot"));
+        let units = |settings: Settings| settings.instruments.iter().map(|i| i.lot().map(|l| l.units)).collect::<Vec<_>>();
+        assert_eq!(units(store.load().unwrap()), [None, None, Some(100_000.0), Some(100.0)]);
+        settings.instruments[2].lots = Lots { units: Some(10_000.0), smallest: Some(0.1) };
+        store.save(&settings).unwrap();
+        assert!(fs::read_to_string(&file).unwrap().contains("smallest_lot = 0.1"));
+        assert_eq!(store.load().unwrap(), settings);
+    }
+
+    #[test]
     fn the_calendar_and_readings_come_back() {
         let folder = scratch("news");
         let calendars = JsonCalendar::new(folder.join("calendar.json"));

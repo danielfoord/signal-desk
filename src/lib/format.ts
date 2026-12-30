@@ -20,6 +20,11 @@ const short = currency({ notation: "compact", maximumFractionDigits: 1 });
 /** In pounds, with the pence of small sums. */
 export const money = (value: number): string => (Math.abs(value) < 100 && !Number.isInteger(value) ? pence : whole).format(value);
 
+const exact = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 6 });
+
+/** Lots, units and rates: as many decimals as there are, without those of rounding. */
+export const count = (value: number): string => exact.format(value);
+
 /** For an axis up to `most`, where there is little room. */
 export const roughly = (value: number, most: number): string => (most < 100_000 ? whole : short).format(value);
 

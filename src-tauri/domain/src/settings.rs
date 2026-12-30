@@ -4,6 +4,7 @@ use crate::{
     DomainError,
     backtest::Funds,
     calendar::NewsGuard,
+    lots::Lots,
     market::{AssetClass, Costs, Instrument, Symbol, Timeframe},
     rotation::Rotation,
     rules::Rules,
@@ -51,6 +52,7 @@ impl Default for Settings {
             strategy: None,
             short: None,
             costs: Costs { cost_bps, financing_bps },
+            lots: Lots::default(),
         };
         Self {
             model: "claude-sonnet-5-6".into(),
@@ -114,6 +116,12 @@ impl Settings {
             if ![i.costs.cost_bps, i.costs.financing_bps].iter().all(|c| (0.0..=1000.0).contains(c)) {
                 return fail(&format!("{}: costs run from 0 to 1000", i.symbol));
             }
+            if i.lots.units.is_some_and(|units| !(1e-3..=1e9).contains(&units)) {
+                return fail(&format!("{}: a lot has from 0.001 to 1,000,000,000 units", i.symbol));
+            }
+            if i.lots.smallest.is_some_and(|lots| lots != 0.0 && !(1e-6..=1000.0).contains(&lots)) {
+                return fail(&format!("{}: the smallest lot runs from 0.000001 to 1000, or is 0 for any size", i.symbol));
+            }
         }
         Ok(())
     }
@@ -162,6 +170,12 @@ mod tests {
         twice.instruments.push(twice.instruments[0].clone());
         let mut dear = good.clone();
         dear.instruments[0].costs.cost_bps = -1.0;
+        let lots = |units, smallest| {
+            let mut settings = good.clone();
+            settings.instruments[2].lots = Lots { units, smallest };
+            settings
+        };
+        assert!(lots(Some(10_000.0), Some(0.0)).validate().is_ok());
         let many = Settings {
             instruments: (0..51)
                 .map(|i| Instrument { symbol: Symbol::new(format!("S{i}")).unwrap(), ..good.instruments[0].clone() })
@@ -176,6 +190,9 @@ mod tests {
             Settings { strategy: slow, ..good.clone() },
             twice,
             dear,
+            lots(Some(0.0), None),
+            lots(None, Some(-0.01)),
+            lots(None, Some(f64::NAN)),
             many,
         ] {
             assert!(bad.validate().is_err(), "{bad:?}");

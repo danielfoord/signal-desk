@@ -4,6 +4,7 @@
 
 use crate::{
     DomainError,
+    lots::{Lot, Rates},
     market::{Candle, Instrument, Series, Symbol, Timeframe},
     sizing::{Limit, Room, Size, Sizing},
     strategy::{Decided, Plan, Stance},
@@ -67,6 +68,8 @@ pub struct Trade {
     pub account_pct: Option<f64>,
     /// The money in it when it was opened.
     pub stake: Option<f64>,
+    /// None where the instrument is traded in any size.
+    pub lots: Option<f64>,
     /// The money it made, after costs and financing.
     pub gain: Option<f64>,
     /// Still open: valued at the last close.
@@ -124,7 +127,24 @@ pub struct Report {
     pub held_back: Vec<HeldBack>,
     /// How many of those signals got the default stop, because the strategy gave none.
     pub default_stops: usize,
+    /// The signals that opened nothing because the smallest lot was too much, for each instrument that had any.
+    pub too_small: Vec<TooSmall>,
     pub reached: Reached,
+}
+
+/// The signals of one instrument whose positions came to less than its smallest lot. They aren't offered again. The figures are
+/// those of the middle one, by how much larger the position had to be.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TooSmall {
+    pub symbol: Symbol,
+    pub signals: usize,
+    /// The position that the limits allowed, in money.
+    pub allowed: f64,
+    /// What the smallest lot was worth, and how much of the account that was.
+    pub worth: f64,
+    pub worth_pct: f64,
+    /// What the smallest lot would have lost at the stop, in percent of the account.
+    pub risk_pct: f64,
 }
 
 /// How far all positions together went towards their limits. A limit that is never reached does nothing.
@@ -154,6 +174,8 @@ pub struct Member<'a> {
     pub instrument: &'a Instrument,
     pub series: &'a Series,
     pub plan: Plan<'a>,
+    /// What a pound is in the currency of its price. Without it, positions have any size and not whole lots.
+    pub rates: Option<&'a Rates>,
 }
 
 /// What became of one member.
@@ -187,6 +209,7 @@ struct Position {
     entry_index: usize,
     entry_equity: f64,
     size: Option<Size>,
+    lots: Option<f64>,
     /// Costs and financing so far, as a part of the position when it was opened.
     paid: f64,
 }
@@ -225,6 +248,8 @@ struct Runner<'a> {
     said: Stance,
     position: Option<Position>,
     no_room: usize,
+    rates: Option<&'a Rates>,
+    too_small: Vec<TooSmall>,
 }
 
 impl<'a> Runner<'a> {
@@ -240,6 +265,8 @@ impl<'a> Runner<'a> {
             position: None,
             no_room: 0,
             by_default: Vec::new(),
+            rates: None,
+            too_small: Vec::new(),
         }
         .starting(from)
     }
@@ -250,12 +277,12 @@ impl<'a> Runner<'a> {
     }
 
     fn of(member: Member<'a>, timeframe: Timeframe, sizing: &Sizing) -> Self {
-        let Member { instrument, series, plan } = member;
+        let Member { instrument, series, plan, rates } = member;
         let Decided { stances, stops, by_default } = plan.decide(series, timeframe, instrument.can_short(), sizing);
         let sized = series.candles().iter().zip(stances).zip(stops);
         // Sized at the close that decides, as a signal is.
         let wanted = sized.map(|((candle, stance), stop)| (stance, sizing.size(stance, candle.close, stop))).collect();
-        Self { by_default, ..Self::new(instrument, series.candles(), wanted, plan.warm_up()) }
+        Self { by_default, rates, ..Self::new(instrument, series.candles(), wanted, plan.warm_up()) }
     }
 
     fn times(&self) -> impl Iterator<Item = NaiveDateTime> {
@@ -284,6 +311,19 @@ impl<'a> Runner<'a> {
         self.candles.get(self.at).filter(|c| c.time == now)
     }
 
+    /// How it is traded, and what one lot is worth in pounds at this price. None where any size will do.
+    fn lot(&self, now: NaiveDateTime, price: f64) -> Option<(Lot, f64)> {
+        let (lot, rate) = (self.instrument.lot()?, self.rates?.at(now)?);
+        Some((lot, lot.worth(price, rate)))
+    }
+
+    /// The signals that opened nothing, as the middle one of them.
+    fn too_small(&mut self) -> Option<TooSmall> {
+        self.too_small.sort_by(|a, b| (a.worth / a.allowed).total_cmp(&(b.worth / b.allowed)));
+        let signals = self.too_small.len();
+        (signals > 0).then(|| TooSmall { signals, ..self.too_small.swap_remove(signals / 2) })
+    }
+
     fn close(&mut self, time: NaiveDateTime, price: f64, open: bool) -> Option<(Trade, f64)> {
         let p = self.position.take()?;
         let return_pct = p.gain(price) * 100.0;
@@ -299,6 +339,7 @@ impl<'a> Runner<'a> {
             size: p.size,
             account_pct: p.size.map(|s| s.position_pct / 100.0 * return_pct),
             stake: p.size.map(|_| p.stake()),
+            lots: p.lots,
             gain: p.size.map(|_| p.stake() * p.gain(price)),
             open,
             by_broker: false,
@@ -308,17 +349,9 @@ impl<'a> Runner<'a> {
 }
 
 /// Runs the rule over the candles from `from` on, starting with no position.
-pub fn run(
-    series: &Series,
-    plan: Plan,
-    instrument: &Instrument,
-    timeframe: Timeframe,
-    from: usize,
-    sizing: &Sizing,
-    funds: &Funds,
-) -> Report {
-    let runner = Runner::of(Member { instrument, series, plan }, timeframe, sizing).starting(from);
-    let per_year = 252.0 * timeframe.bars_per_day(instrument.class);
+pub fn run(member: Member, timeframe: Timeframe, from: usize, sizing: &Sizing, funds: &Funds) -> Report {
+    let runner = Runner::of(member, timeframe, sizing).starting(from);
+    let per_year = 252.0 * timeframe.bars_per_day(member.instrument.class);
     simulate(&mut [runner], timeframe, sizing, funds).report(|_| per_year)
 }
 
@@ -381,6 +414,7 @@ pub(crate) struct Outcome {
     pub(crate) most_leverage: f64,
     pub(crate) held_back: BTreeMap<Vec<Limit>, Vec<f64>>,
     pub(crate) default_stops: usize,
+    pub(crate) too_small: Vec<TooSmall>,
     pub(crate) reached: Reached,
 }
 
@@ -444,6 +478,28 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
                 r.no_room += 1;
                 continue;
             }
+            let mut lots = None;
+            let size = match size.zip(r.lot(now, bar.open)) {
+                Some((size, (lot, one))) => {
+                    let allowed = worth * size.position_pct / 100.0;
+                    let whole = lot.round_down(allowed / one);
+                    if whole == 0.0 {
+                        let least = size.times(lot.smallest * one / allowed);
+                        r.too_small.push(TooSmall {
+                            symbol: r.instrument.symbol.clone(),
+                            signals: 1,
+                            allowed,
+                            worth: lot.smallest * one,
+                            worth_pct: least.position_pct,
+                            risk_pct: least.risk_pct,
+                        });
+                        continue;
+                    }
+                    lots = Some(whole);
+                    Some(size.times(whole * one / allowed))
+                }
+                None => size,
+            };
             if let Some(size) = size {
                 room.take(size, leverage);
                 open_pct += size.position_pct;
@@ -455,6 +511,7 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
                 entry_index: r.at,
                 entry_equity: worth.max(0.0),
                 size,
+                lots,
                 paid: r.instrument.costs.cost_bps / 10_000.0,
             });
         }
@@ -509,6 +566,7 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
     outcome.in_use_pct /= outcome.returns.len().max(1) as f64;
     outcome.growth = growth;
     for r in runners {
+        outcome.too_small.extend(r.too_small());
         if let Some(end) = r.candles.last() {
             outcome.trades.extend(r.close(end.time, end.close, true).map(|(trade, _)| trade));
         }
@@ -587,6 +645,7 @@ impl Outcome {
             held,
             held_back,
             default_stops,
+            too_small,
             reached,
             most_leverage,
             ..
@@ -634,7 +693,7 @@ impl Outcome {
             largest_position_pct: trades.iter().filter_map(|t| t.size).fold(0.0, |most, s| most.max(s.position_pct)),
             most_leverage,
         };
-        Report { stats: Some(stats), without_stop, trades, curve, balance, held_back, default_stops, reached }
+        Report { stats: Some(stats), without_stop, trades, curve, balance, held_back, default_stops, too_small, reached }
     }
 }
 
@@ -676,6 +735,7 @@ mod tests {
             strategy: None,
             short: None,
             costs: Costs { cost_bps, financing_bps },
+            lots: Default::default(),
         }
     }
 
@@ -686,6 +746,18 @@ mod tests {
     fn simulate(series: &Series, wanted: &[(Stance, Option<Size>)], instrument: &Instrument, timeframe: Timeframe, from: usize) -> Report {
         let runner = Runner::new(instrument, series.candles(), wanted.to_vec(), from);
         super::simulate(&mut [runner], timeframe, &Sizing::default(), &Funds::default()).report(|_| 252.0)
+    }
+
+    fn run(
+        series: &Series,
+        plan: Plan,
+        instrument: &Instrument,
+        timeframe: Timeframe,
+        from: usize,
+        sizing: &Sizing,
+        funds: &Funds,
+    ) -> Report {
+        super::run(Member { instrument, series, plan, rates: None }, timeframe, from, sizing, funds)
     }
 
     /// Each stance with this much of the account in it.
@@ -875,6 +947,73 @@ mod tests {
         assert!(close(r.stats.unwrap().max_drawdown_pct, 100.0));
     }
 
+    /// Euros at $1.10, with $1.25 to the pound, so 0.01 lots are 1,000 euros and £880. They rise by a tenth.
+    fn in_lots(smallest: Option<f64>, start: f64, pct: f64) -> Report {
+        let euros = Instrument {
+            symbol: Symbol::new("EUR/USD").unwrap(),
+            lots: crate::lots::Lots { units: None, smallest },
+            ..instrument(0.0, 0.0)
+        };
+        let rates = Rates::Daily(bars(&[(1.25, 1.25), (1.25, 2.5), (2.5, 2.5)]));
+        let s = bars(&[(1.1, 1.1), (1.1, 1.1), (1.1, 1.21)]);
+        let wanted = with(pct, &[Stance::Long; 3]);
+        let mut runner = [Runner { rates: Some(&rates), ..Runner::new(&euros, s.candles(), wanted, 1) }];
+        super::simulate(&mut runner, Timeframe::D1, &Sizing::default(), &Funds { start, monthly: 0.0 }).report(|_| 252.0)
+    }
+
+    #[test]
+    fn a_position_is_rounded_down_to_whole_lots() {
+        // £9,500 is 0.1079 lots. The candle in which the pound doubles hasn't closed at the fill, so it isn't used.
+        let r = in_lots(None, 10_000.0, 95.0);
+        let trade = &r.trades[0];
+        assert!(close(trade.lots.unwrap(), 0.1) && (trade.stake.unwrap() - 8_800.0).abs() < 1e-6, "{trade:?}");
+        // What it risks shrinks with it, and so does what it makes.
+        let size = trade.size.unwrap();
+        assert!(close(size.position_pct, 88.0) && close(size.risk_pct, 88.0 / 95.0));
+        assert!((trade.gain.unwrap() - 880.0).abs() < 1e-6 && r.too_small.is_empty());
+        // A broker with larger steps leaves less, and one that takes any size leaves all of it.
+        assert!(close(in_lots(Some(0.04), 10_000.0, 95.0).trades[0].lots.unwrap(), 0.08));
+        let any = in_lots(Some(0.0), 10_000.0, 95.0);
+        assert!(any.trades[0].lots.is_none() && close(any.trades[0].size.unwrap().position_pct, 95.0));
+    }
+
+    #[test]
+    fn a_signal_that_comes_to_less_than_the_smallest_lot_opens_nothing_and_says_what_it_would_take() {
+        let r = in_lots(None, 1_000.0, 20.0);
+        assert!(r.trades.is_empty() && close(r.stats.unwrap().total_return_pct, 0.0));
+        let [small] = &r.too_small[..] else { panic!("{:?}", r.too_small) };
+        assert_eq!((small.symbol.as_str(), small.signals), ("EUR/USD", 1));
+        assert!(close(small.allowed, 200.0) && close(small.worth, 880.0) && close(small.worth_pct, 88.0), "{small:?}");
+        // £200 risked 1% of the account, so £880 at the same stop risks 4.4%.
+        assert!(close(small.risk_pct, 4.4));
+        // It is a signal all the same, for what holds positions back.
+        assert_eq!(r.held_back.iter().map(|h| h.signals).sum::<usize>(), 1);
+    }
+
+    #[test]
+    fn rounding_to_lots_changes_nothing_about_which_limits_count() {
+        // A limit works before the rounding, so how far it is from counting goes by what the signal asked for.
+        for (start, pct) in [(10_000.0, 95.0), (1_000.0, 20.0)] {
+            let (lots, any) = (in_lots(None, start, pct), in_lots(Some(0.0), start, pct));
+            assert!(close(lots.reached.account_pct, pct), "{:?}", lots.reached);
+            assert_eq!((lots.reached, lots.held_back), (any.reached, any.held_back));
+        }
+    }
+
+    #[test]
+    fn whole_lots_leave_the_rest_of_the_room_to_others() {
+        // All of £1,500 allows 0.017 lots. The smallest takes £880 of it, and shares may have what is left.
+        let rates = Rates::Daily(bars(&[(1.25, 1.25)]));
+        let (euros, share) = (named("EUR/USD"), Instrument { class: AssetClass::Stock, ..named("AAPL") });
+        let (s, wanted) = (bars(&[(1.1, 1.1), (1.1, 1.1)]), with(100.0, &[Stance::Long; 2]));
+        let runner = |instrument, rates| Runner { rates, ..Runner::new(instrument, s.candles(), wanted.clone(), 1) };
+        let funds = Funds { start: 1_500.0, monthly: 0.0 };
+        let mut both = [runner(&euros, Some(&rates)), runner(&share, Some(&rates))];
+        let trades = super::simulate(&mut both, Timeframe::D1, &Sizing::default(), &funds).report(|_| 252.0).trades;
+        assert_eq!(trades.iter().map(|t| t.stake.unwrap().round()).collect::<Vec<_>>(), [880.0, 620.0]);
+        assert_eq!(trades[1].lots, None);
+    }
+
     #[test]
     fn a_stock_goes_short_once_the_user_allows_it() {
         let falling = bars(&(0..60).map(|i| (200.0 - f64::from(i), 200.0 - f64::from(i))).collect::<Vec<_>>());
@@ -923,7 +1062,7 @@ mod tests {
             })
             .collect();
         let members: Vec<_> =
-            made.iter().map(|(instrument, series, rules)| Member { instrument, series, plan: Plan::from(rules) }).collect();
+            made.iter().map(|(instrument, series, rules)| Member { instrument, series, plan: Plan::from(rules), rates: None }).collect();
         together(&members, Timeframe::D1, last, sizing, &Funds::default())
     }
 
@@ -957,7 +1096,7 @@ mod tests {
         let plan = Plan::from(&rules);
         let alone = run(&series, plan, &instrument, Timeframe::D1, plan.warm_up(), &Sizing::default(), &Funds::default());
         let shared = together(
-            &[Member { instrument: &instrument, series: &series, plan }],
+            &[Member { instrument: &instrument, series: &series, plan, rates: None }],
             Timeframe::D1,
             None,
             &Sizing::default(),

@@ -5,6 +5,8 @@
   let { desk }: { desk: Desk } = $props();
   const chart = $derived(desk.chart);
   const signal = $derived(chart?.signal);
+  /** Whether the Backtest screen counts in lots, which a chart doesn't wait for. */
+  const inLots = $derived(desk.settings?.instruments.some((i) => i.symbol === chart?.symbol && i.class !== "stock" && i.smallest_lot !== 0) ?? false);
   const blackout = $derived(desk.agenda?.blackout);
   const target = { long: "Long", flat: "Flat", short: "Short" } as const;
 </script>
@@ -73,6 +75,7 @@
     <div class="kv"><span class="muted">Sharpe</span><span>{chart.backtest.sharpe.toFixed(2)}</span></div>
     <div class="kv"><span class="muted">Trades · win rate</span><span>{chart.backtest.trades} · {chart.backtest.win_rate_pct.toFixed(0)}%</span></div>
     <div class="kv"><span class="muted">Worst loss</span><span>{chart.backtest.worst_loss_pct.toFixed(2)}%</span></div>
+    {#if inLots}<p class="muted rule">With positions of any size. The Backtest screen rounds them down to whole lots.</p>{/if}
     {:else}
     <p class="rule">No figures: {unstopped(chart.without_stop)}.</p>
     {/if}

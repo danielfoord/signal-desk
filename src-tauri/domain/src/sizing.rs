@@ -142,7 +142,11 @@ impl Size {
     pub fn within(self, room: Room) -> Self {
         let part = (room.risk_pct / self.risk_pct).min(room.position_pct / self.position_pct).clamp(0.0, 1.0);
         // What rounding leaves over is no room.
-        let part = if part < 1e-6 { 0.0 } else { part };
+        self.times(if part < 1e-6 { 0.0 } else { part })
+    }
+
+    /// This part of it, at the same stop.
+    pub fn times(self, part: f64) -> Self {
         Self { position_pct: self.position_pct * part, risk_pct: self.risk_pct * part, ..self }
     }
 }
@@ -232,6 +236,7 @@ mod tests {
             strategy: None,
             short: None,
             costs: Costs::default(),
+            lots: Default::default(),
         };
         let limits = Sizing { risk_pct: 1.0, most_pct: 3000.0, total_pct: 100.0, leverage: 30.0, ..Sizing::default() };
         let given = [
