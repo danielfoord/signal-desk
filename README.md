@@ -1,8 +1,8 @@
 # SignalDesk
 
-A desktop app that watches stocks, forex and commodities, and says when a simple rule would buy or sell. Claude can review
-each new position and write strategies. **No orders are placed.** It is not financial advice, and a backtest says nothing
-certain about the future.
+A desktop app that watches stocks, forex and commodities, and says when a simple rule would buy or sell. Claude reviews
+each new position, reads the news and draws on the chart when asked. **No orders are placed.** It is not financial
+advice, and a backtest says nothing certain about the future.
 
 ## Run it
 
@@ -25,9 +25,9 @@ never removes any.
 
 ## Claude
 
-Reviews, and strategies that Claude writes, need a Claude Console account with API credit. Sign in from Settings (or
+Reviews, chat, news readings, and strategies that Claude writes, need a Claude Console account with API credit. Sign in from Settings (or
 `signal-desk login` on the command line); the app downloads Anthropic's `ant` tool the first time. `ANTHROPIC_API_KEY`, if set,
-is used instead. Each call costs API credit.
+is used instead. Each call costs API credit, and a news reading also pays for web search.
 
 ## News
 

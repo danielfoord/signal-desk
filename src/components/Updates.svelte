@@ -16,6 +16,9 @@
   let fault = $state("");
   let installing = $state("");
 
+  /** The notes are plain lines: a heading, or a point after a bullet. */
+  const notes = $derived((found?.notes ?? "").split("\n").map((line) => line.trim()).filter(Boolean).map((line) => (line.startsWith("•") ? { point: line.slice(1).trim() } : { heading: line })));
+
   async function look(asked: boolean) {
     found = await api.checkUpdate(asked);
   }
@@ -69,8 +72,12 @@
 <dialog bind:this={dialog} aria-labelledby="updates-title" oncancel={(e) => installing && e.preventDefault()}>
   <h1 id="updates-title">{title}</h1>
   {#if about}
-    <p>You have {NAME} {about.version}.</p>
-    {#if found?.notes}<div class="notes">{found.notes}</div>{/if}
+    <p class="muted">You have {NAME} {about.version}.</p>
+    {#if notes.length}
+      <div class="notes">
+        {#each notes as { heading, point }, i (i)}{#if point}<p class="point">{point}</p>{:else}<h2>{heading}</h2>{/if}{/each}
+      </div>
+    {/if}
     {#if fault}<p class="WAIT" role="alert">{fault}</p>{/if}
     {#if about.able}
       <label><input type="checkbox" checked={about.auto} onchange={(e) => api.setAutoUpdate(e.currentTarget.checked)} /> Look for updates once a day</label>
@@ -84,10 +91,17 @@
 
 <style>
   .update { color: var(--brand); border-color: var(--brand); font-weight: 600; }
-  dialog { width: min(480px, calc(100vw - 40px)); max-height: calc(100vh - 60px); padding: 18px 20px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
+  dialog { width: min(460px, calc(100vw - 40px)); max-height: calc(100vh - 60px); padding: 20px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 16px 50px rgb(0 0 0 / 0.35); font-size: 13px; }
   dialog::backdrop { background: rgb(0 0 0 / 0.5); }
-  h1 { margin: 0; font-size: 15px; line-height: 20px; }
-  .notes { max-height: 240px; margin-top: 12px; padding: 8px 10px; overflow: auto; white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; user-select: text; }
-  label { display: flex; align-items: center; gap: 6px; margin-top: 14px; }
-  .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  h1 { margin: 0; font-size: 17px; line-height: 24px; }
+  h1 + p { margin: 2px 0 0; }
+  .notes { max-height: 260px; margin-top: 16px; padding: 14px 0; overflow: auto; border: solid var(--line); border-width: 1px 0; user-select: text; }
+  .notes h2 { margin: 14px 0 6px; }
+  .notes h2:first-child { margin-top: 0; }
+  .point { display: list-item; margin: 4px 0 0 18px; list-style: disc; }
+  .point::marker { color: var(--muted); }
+  label { display: flex; align-items: center; gap: 8px; margin-top: 16px; color: var(--muted); }
+  label input { margin: 0; accent-color: var(--brand); }
+  .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+  .actions button { height: 32px; padding: 0 14px; }
 </style>

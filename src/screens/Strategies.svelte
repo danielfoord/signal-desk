@@ -212,7 +212,12 @@
       <span class="name">{s.name}</span><span class="muted">{followers(s.name).join(", ") || "Not in use"}</span>
     </button>
   {:else}
-    <p class="muted empty">None yet.</p>
+    <p class="muted empty">None yet. Describe one to Claude, or start from one below.</p>
+  {/each}
+  <div class="ph start"><h2>Start from</h2></div>
+  <button class="row quiet" disabled={busy} onclick={() => copyAsCode(null)}><span class="name">Built-in trend rule</span></button>
+  {#each desk.presets as p (p.name)}
+    <button class="row quiet" disabled={busy} onclick={() => pick(p, "")}><span class="name">{p.name}</span></button>
   {/each}
 </aside>
 
@@ -253,11 +258,16 @@
         </div>
       {/if}
       {#if coded || reading}
-        {#if !coded}<p class="muted state">Typing turns it into code. <button type="button" class="text" disabled={busy} onclick={() => copyAsCode(rulesNow())}>Duplicate it</button> to keep this one.</p>{/if}
+        {#if !coded}<p class="muted state">This is what it does, written out. Type to change it: it then runs as code, in place of its {editing.rules.pullback ? "settings" : "conditions"}. Or <button type="button" class="text" disabled={busy} onclick={() => copyAsCode(rulesNow())}>duplicate it</button> and keep this one.</p>{/if}
         {#if text !== null}{#await editor then { default: CodeEditor }}<CodeEditor label="Code" code={text} fault={coded && checked ? fault : null} onchange={turnInto} />{/await}{/if}
         {#if coded}<p class={["state", { down: checked && fault }]} role="status">{!checked ? "Checking…" : fault ? `${fault.line ? `Line ${fault.line}: ` : ""}${fault.message}` : "No faults found."}</p>{/if}
         {@render help()}
-      {:else if !editing.rules.pullback}
+      {:else if editing.rules.pullback}
+        <section class="about" aria-label="How it trades">
+          <p>Buys a dip to the day's VWAP in an uptrend, and sells short a rise to it in a downtrend. The stop is one band beyond the VWAP and moves to the entry price after a gain of 1× the risk. It leaves after two closes on the wrong side of the VWAP, and trades twice a day at most.</p>
+          <p class="muted">After GlowVwap by blitz_algo on TradingView, with the author's default settings. Made for 5m and 15m candles of instruments with volume. Here the stop and target are judged at candle closes, not in between.</p>
+        </section>
+      {:else}
       {#each parts as [part, title, how] (part)}
         <section aria-label={title}>
           <div class="ph"><h2>{title}</h2><span class="muted">{how}</span></div>
@@ -276,18 +286,20 @@
       {#if converted}
         <section class="about" aria-label="Conversion">
           <p>{converted}</p>
+          <p class="muted">Paste the file into TradingView's Pine Editor and add it to a chart. SignalDesk can't run Pine Script, so compare the trades there with a backtest here.</p>
         </section>
       {/if}
       <div class="actions">
         {#if editing.saved}<button type="button" class="quiet" disabled={busy} onclick={() => desk.deleteStrategy(editing.saved)}>Delete</button>{/if}
         <span class="done" role="status">{done}</span>
-        <button type="button" disabled={busy || coded} title={coded ? "Strategies in code can't go to MQL5 yet" : undefined} onclick={exportIt}>Export to MQL5</button>
+        {#if coded}<span class="muted">Strategies in code can't go to MQL5 yet.</span>{/if}
+        <button type="button" disabled={busy || coded} onclick={exportIt}>Export to MQL5</button>
         <button type="button" disabled={busy} title="Claude converts it for TradingView. It costs API credit" onclick={exportPine}>{desk.busy.startsWith("Converting") ? "Converting…" : "Export to Pine Script"}</button>
         <button class="primary" disabled={busy}>Save strategy</button>
       </div>
     </form>
   {:else}
-    <p class="muted empty">Pick a strategy, or start one with +.</p>
+    <p class="muted empty">Pick a strategy on the left, start a new one with +, or have Claude write it.</p>
   {/if}
 </div>
 
@@ -336,6 +348,7 @@
   .row span { display: block; }
   .row[aria-pressed="true"] { background: var(--raised); box-shadow: inset 2px 0 0 var(--brand); }
   .name { font-weight: 600; overflow-wrap: anywhere; }
+  .start { border-top: 1px solid var(--line); margin-top: 12px; }
   .empty { padding: 0 12px; }
   .centre { flex: 1; min-width: 0; overflow: auto; }
   .wish { padding: 10px 12px; background: var(--surface); border-bottom: 1px solid var(--line); }

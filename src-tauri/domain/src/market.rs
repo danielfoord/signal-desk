@@ -327,6 +327,10 @@ impl Series {
     pub fn last(&self) -> Option<&Candle> {
         self.0.last()
     }
+
+    pub fn index_of(&self, time: NaiveDateTime) -> Option<usize> {
+        self.0.binary_search_by_key(&time, |c| c.time).ok()
+    }
 }
 
 #[cfg(test)]
@@ -388,6 +392,7 @@ mod tests {
         candles.push(candles[0]);
         let s = Series::new(candles);
         assert_eq!(s.len(), 3);
+        assert_eq!(s.index_of(day(1)), Some(1));
         assert_eq!(s.clone().closed(Timeframe::D1, day(2)).len(), 2);
         assert_eq!(s.closed(Timeframe::D1, day(3)).len(), 3);
     }

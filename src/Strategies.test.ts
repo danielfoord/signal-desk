@@ -2,8 +2,7 @@ import { EditorView } from "@codemirror/view";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "./App.svelte";
-import { breakout, fakeApi, glow } from "./lib/fake";
-import type { Rules } from "./lib/types";
+import { fakeApi } from "./lib/fake";
 
 // jsdom has no canvas to draw a chart on.
 vi.mock("./components/Chart.svelte", async () => ({ default: (await import("./test/Blank.svelte")).default }));
@@ -26,31 +25,19 @@ const click = async (name: string, inside?: string) => {
   await fireEvent.click(find());
 };
 
-/** An app with these strategies saved. */
-async function having(...strategies: Rules[]) {
+async function open() {
   const api = fakeApi();
-  await api.saveSettings({ ...(await api.settings()), strategies: structuredClone(strategies) });
-  return api;
-}
-
-async function open(...strategies: Rules[]) {
-  const api = await having(...strategies);
   render(App, { api });
   await screen.findByRole("button", { name: /AAPL/ });
   await fireEvent.click(button("Strategies"));
+  await screen.findByRole("button", { name: ORB });
   return api;
 }
-/** The row of a saved strategy, which also says what follows it. */
-const row = async (name: string) => {
-  const find = () => screen.getAllByRole<HTMLButtonElement>("button").find((b) => b.textContent?.startsWith(name) && b.textContent.endsWith("Not in use"))!;
-  await waitFor(() => expect(find()?.disabled).toBe(false));
-  await fireEvent.click(find());
-};
 
-it("tests, saves, uses and exports a strategy", async () => {
-  const api = await open(breakout);
+it("tests, saves, uses and exports a ready-made strategy", async () => {
+  const api = await open();
   const backtest = vi.spyOn(api, "backtest");
-  await row(ORB);
+  await click(ORB);
   await click("Backtest", "Test and use");
   await screen.findByText(/AAPL 15m · 110 bars · run at/);
   expect(backtest.mock.lastCall?.[3]).toMatchObject({ name: ORB, day_trade: true });
@@ -76,9 +63,15 @@ it("tests, saves, uses and exports a strategy", async () => {
 });
 
 it("tests a strategy for London on something that trades there", async () => {
-  const api = await open({ ...breakout, name: "London open breakout", session: "london" });
+  const api = fakeApi();
+  const [orb] = await api.presets();
+  api.presets = async () => [{ ...orb!, name: ORB }, { ...orb!, name: "London open breakout", session: "london" }];
   const backtest = vi.spyOn(api, "backtest");
-  await row("London open breakout");
+  render(App, { api });
+  await screen.findByRole("button", { name: /AAPL/ });
+  await fireEvent.click(button("Strategies"));
+  await screen.findByRole("button", { name: "London open breakout" });
+  await click("London open breakout");
   await click("Backtest", "Test and use");
   await screen.findByText(/EUR\/USD 15m/);
   expect(backtest.mock.lastCall?.[3]).toMatchObject({ session: "london" });
@@ -90,7 +83,7 @@ it("tests a strategy for London on something that trades there", async () => {
 });
 
 it("backtests any strategy from the Backtest screen, with nothing saved", async () => {
-  const api = await having(breakout);
+  const api = fakeApi();
   const backtest = vi.spyOn(api, "backtest");
   render(App, { api });
   await screen.findByRole("button", { name: /AAPL/ });
@@ -106,7 +99,18 @@ it("backtests any strategy from the Backtest screen, with nothing saved", async 
   await screen.findByText(/AAPL 1m · 110 bars · run at/);
   await pick("Strategy", "");
   await waitFor(() => expect(backtest.mock.lastCall).toEqual(["AAPL", "1min", null, null, {}]));
-  expect((await api.settings()).strategies).toEqual([breakout]);
+  expect((await api.settings()).strategies).toEqual([]);
+});
+
+it("puts a ready-made strategy to use straight from the chart", async () => {
+  const api = fakeApi();
+  render(App, { api });
+  await screen.findByRole("button", { name: /AAPL/ });
+  const pick = screen.getByRole<HTMLSelectElement>("combobox", { name: "Strategy" });
+  await waitFor(() => expect(pick.disabled).toBe(false));
+  await fireEvent.change(pick, { target: { value: ORB } });
+  expect(await screen.findByRole("heading", { name: ORB })).toBeTruthy();
+  expect((await api.settings()).strategies.map((s) => s.name)).toEqual([ORB]);
 });
 
 it("has Claude write a strategy and then change it", async () => {
@@ -150,21 +154,29 @@ it("builds one by hand", async () => {
 });
 
 it("changes what a chart follows from the chart", async () => {
-  const api = await having(breakout);
-  render(App, { api });
-  await screen.findByRole("button", { name: /AAPL/ });
+  const api = await open();
+  await click(ORB);
+  await click("Save strategy");
+  await screen.findByText("Saved.");
+  await fireEvent.click(button("Terminal"));
   const pick = screen.getByRole<HTMLSelectElement>("combobox", { name: "Strategy" });
-  expect([...pick.options].map((o) => o.text)).toEqual(["Built-in trend rule", ORB]);
   await waitFor(() => expect(pick.disabled).toBe(false));
   await fireEvent.change(pick, { target: { value: ORB } });
   await waitFor(async () => expect((await api.settings()).instruments[0]!.strategy).toBe(ORB));
-  await waitFor(() => expect(pick.value).toBe(ORB));
+  expect(await screen.findByRole("heading", { name: ORB })).toBeTruthy();
 });
 
 it("shows a VWAP pullback's own settings and tests it on short candles", async () => {
-  const api = await open(glow);
+  const api = fakeApi();
+  const [orb] = await api.presets();
+  const glow = { ...orb!, name: "GlowVwap pullback", day_trade: false, open_long: [], close_long: [], open_short: [], close_short: [], pullback: { sides: "both", bias: "block", target_r: 2 } as const };
+  api.presets = async () => [orb!, glow];
   const backtest = vi.spyOn(api, "backtest");
-  await row(glow.name);
+  render(App, { api });
+  await screen.findByRole("button", { name: /AAPL/ });
+  await fireEvent.click(button("Strategies"));
+  await screen.findByRole("button", { name: glow.name });
+  await click(glow.name);
   expect(screen.queryByLabelText("Stop loss %")).toBeNull();
   expect(screen.queryByText("Add condition")).toBeNull();
   await fireEvent.change(screen.getByRole("combobox", { name: "Direction" }), { target: { value: "long" } });
@@ -185,12 +197,12 @@ const write = async (text: string) => {
 };
 
 it("shows the code of a strategy, and has a copy of it edited, tested and saved", async () => {
-  const api = await open(breakout);
+  const api = await open();
   const backtest = vi.spyOn(api, "backtest");
-  await row(ORB);
+  await click(ORB);
   await click("Code", "Show");
   await waitFor(async () => expect((await code()).state.doc.toString()).toContain(`// ${ORB}.`));
-  await click("Duplicate it");
+  await click("duplicate it");
   await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe(`${ORB} 2`));
   await screen.findByText("No faults found.");
   await write("fn candle() {\n    oops\n}");
@@ -210,7 +222,7 @@ it("shows the code of a strategy, and has a copy of it edited, tested and saved"
   await screen.findByText(`Written to /Downloads/${ORB} 2.pine`);
   await click("Save strategy");
   await screen.findByText("Saved.");
-  expect((await api.settings()).strategies.slice(1)).toMatchObject([{ name: `${ORB} 2`, code: "fn candle() { LONG }" }]);
+  expect((await api.settings()).strategies).toMatchObject([{ name: `${ORB} 2`, code: "fn candle() { LONG }" }]);
 });
 
 it("lets the code of a new strategy be typed at once, and goes back to its conditions", async () => {
@@ -235,8 +247,8 @@ it("lets the code of a new strategy be typed at once, and goes back to its condi
 });
 
 it("turns a strategy into code by typing in its code", async () => {
-  const api = await open(breakout);
-  await row(ORB);
+  const api = await open();
+  await click(ORB);
   await click("Code", "Show");
   await waitFor(async () => expect((await code()).state.doc.toString()).toContain(`// ${ORB}.`));
   const view = await code();
@@ -251,14 +263,16 @@ it("turns a strategy into code by typing in its code", async () => {
   expect(kept!.code).toMatch(/^\/\/ Mine now\.\n/);
 });
 
-it("starts one in code, and has Claude change it", async () => {
+it("starts one in code, from nothing or from the built-in rule, and has Claude change it", async () => {
   const api = await open();
   const drafted = vi.spyOn(api, "draftStrategy");
   await click("+ Code");
   expect((await code()).state.doc.toString()).toContain("fn candle()");
+  await click("Built-in trend rule");
+  await waitFor(async () => expect((await code()).state.doc.toString()).toContain("// Built-in trend rule."));
   await fireEvent.input(screen.getByRole("textbox", { name: /Claude/ }), { target: { value: "stop after two losses" } });
   await click("Change with Claude");
   await waitFor(async () => expect((await code()).state.doc.toString()).toContain("// Changed for “stop after two losses”."));
-  expect(drafted.mock.lastCall?.[1]?.code).toContain("fn candle()");
+  expect(drafted.mock.lastCall?.[1]?.code).toContain("// Built-in trend rule.");
   expect(screen.getByText("What the code can use")).toBeTruthy();
 });

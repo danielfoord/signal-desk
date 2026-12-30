@@ -5,6 +5,8 @@ use serde::Serialize;
 use signaldesk_domain::{
     backtest::{Part, Report, Stats},
     market::{AssetClass, Candle},
+    rotation::Month,
+    scorecard::Scorecard,
     signal::{Action, Signal},
     sizing::Sizing,
     strategy::Line,
@@ -119,6 +121,22 @@ pub struct TogetherView {
     pub left_out: Vec<LeftOut>,
     /// How much of the account was in positions, on average.
     pub in_use_pct: f64,
+    /// What the rotation held each month. Empty for a strategy.
+    pub months: Vec<Month>,
     #[serde(flatten)]
     pub report: Report,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct JournalRow {
+    pub signal: Signal,
+    pub after_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ScorecardView {
+    pub card: Scorecard,
+    pub conclusive: bool,
+    /// Reviewed signals, newest first.
+    pub rows: Vec<JournalRow>,
 }

@@ -10,7 +10,7 @@ const stamp = (ms: number) => new Date(ms).toISOString().slice(0, 19);
 const BUILT_IN = "Built-in trend rule";
 const RULE = "Long while SMA(20) is above SMA(50), otherwise short";
 
-export const breakout: T.Rules = {
+const breakout: T.Rules = {
   name: "30-minute opening range breakout",
   stop_pct: 0,
   target_pct: 0,
@@ -23,7 +23,7 @@ export const breakout: T.Rules = {
 };
 
 const noConditions = { stop_pct: 0, target_pct: 0, day_trade: false, session: "new_york", open_long: [], close_long: [], open_short: [], close_short: [] } satisfies Partial<T.Rules>;
-export const glow: T.Rules = { ...noConditions, name: "GlowVwap pullback", pullback: { sides: "both", bias: "block", target_r: 2 } };
+const glow: T.Rules = { ...noConditions, name: "GlowVwap pullback", pullback: { sides: "both", bias: "block", target_r: 2 } };
 const sampleCode = (rules: T.Rules | null) =>
   rules?.pullback
     ? `// ${rules.name}.\n\n${glowCode.replace("{SIDES}", rules.pullback.sides).replace("{BIAS}", rules.pullback.bias).replace("{TARGET}", String(rules.pullback.target_r))}`
@@ -58,8 +58,10 @@ export function fakeApi(now = Date.now()): Api {
     notify: true,
     sample_data: true,
     news_guard: { enabled: true, minutes_before: 30, minutes_after: 30, impacts: ["high", "medium"] },
+    news_in_review: true,
     sizing: { risk_pct: 1, most_pct: 20, total_pct: 5, stop_pct: 5, leverage: 1 },
     funds: { start: 3000, monthly: 300 },
+    rotation: { on: false, hold: 3, cost_bps: 10, symbols: ["SPY", "QQQ", "IWM", "EFA", "EEM", "TLT", "GLD", "DBC", "VNQ"] },
     strategies: [],
     strategy: { fast: 20, slow: 50, rsi_period: 14, rsi_max_long: 70, rsi_min_short: 30 },
     instruments: [
@@ -72,6 +74,7 @@ export function fakeApi(now = Date.now()): Api {
   const described = (name: string) => [name === BUILT_IN ? RULE : "Sample description of the strategy"];
   const secrets = new Set<T.Secret>();
   let signedIn = false;
+  const readings = new Map<string, T.Sentiment>();
   const signal = (symbol: string): T.Signal => ({
     symbol,
     timeframe: settings.timeframe,
@@ -184,6 +187,16 @@ export function fakeApi(now = Date.now()): Api {
       balance,
     };
   };
+  const event = (title: string, currency: string, impact: T.Impact, inHours: number): T.Window => {
+    const at = now + inHours * 3_600_000;
+    return {
+      from: stamp(at - 1_800_000),
+      to: stamp(at + 1_800_000),
+      blocks: impact !== "low",
+      event: { title, currency, impact, time: stamp(at) },
+    };
+  };
+
   let feed: T.Feed = { state: "on", server: "Broker-Demo" };
   let connection: T.Connection = { state: "no", command: "claude mcp add --scope user signaldesk -- /Applications/SignalDesk.app/Contents/MacOS/SignalDesk mcp" };
 
@@ -243,11 +256,25 @@ export function fakeApi(now = Date.now()): Api {
       sample: true,
     }),
     backtest: async (symbol, _timeframe, _last, rules, terms) => ({ strategy: rules?.name ?? BUILT_IN, rule: described(rules?.name ?? BUILT_IN), caveat: null, ...tested([symbol], terms) }),
-    backtestTogether: async (_group, _last, rules, terms) => {
-      const symbols = settings.instruments.map((i) => i.symbol);
+    backtestTogether: async (group, _last, rules, terms) => {
+      const symbols = typeof group === "string" ? settings.rotation.symbols : settings.instruments.map((i) => i.symbol);
       const [out, ...inside] = [...symbols].reverse();
       const own = rules === "followed";
       const name = own ? null : (rules?.name ?? BUILT_IN);
+      if (group === "rotation") {
+        const { hold = settings.rotation.hold } = terms;
+        const picks = [0, 1, 2, 3].map((i) => symbols.slice(i, i + hold));
+        return {
+          ...tested(picks[0]!, terms),
+          strategy: "Monthly rotation",
+          rule: [`At the first open of each month it holds the best ${hold} of ${symbols.length} funds`],
+          goes_short: false,
+          members: symbols.map((symbol, i) => ({ symbol, strategy: "Monthly rotation", from: candles[50]!.time, trades: i < hold + 3 ? 1 : 0, no_room: 0, without_stop: 0, account_pct: i < hold + 3 ? 0.4 : 0 })),
+          left_out: [],
+          in_use_pct: 88,
+          months: picks.map((held, i) => ({ month: `2026-${String(9 + i).padStart(2, "0")}-01`, held, shares: hold, return_pct: 1.2 - i * 0.6 })),
+        };
+      }
       const shared = tested(inside.reverse(), terms);
       return {
         strategy: name,
@@ -256,8 +283,10 @@ export function fakeApi(now = Date.now()): Api {
         members: inside.map((symbol, i) => ({ symbol, strategy: name ?? followed(symbol), from: candles[50]!.time, trades: shared.trades.filter((t) => t.symbol === symbol).length, no_room: i * 3, without_stop: 0, account_pct: 0.4 - i * 0.3 })),
         left_out: [{ symbol: out!, why: "no candles yet" }],
         in_use_pct: 41,
+        months: [],
       };
     },
+    presets: async () => [structuredClone(breakout), structuredClone(glow)],
     strategyCode: async (rules) => ({ ...noConditions, name: rules?.name ?? BUILT_IN, session: rules?.session ?? "new_york", code: rules?.code ?? sampleCode(rules) }),
     checkStrategy: async ({ code = "" }) => {
       const line = code.split("\n").findIndex((text) => text.includes("oops")) + 1;
@@ -269,7 +298,59 @@ export function fakeApi(now = Date.now()): Api {
     }),
     exportMql5: async (rules) => `/Downloads/${rules.name}.mq5`,
     exportPine: async (rules) => ({ path: `/Downloads/${rules.name}.pine`, notes: "Sample conversion. Nothing was converted." }),
-    agenda: async () => ({ blackout: null }),
+    rotation: async () => {
+      const { symbols, hold } = settings.rotation;
+      const held = symbols.slice(0, hold);
+      const month = `${stamp(now).slice(0, 7)}-01`;
+      const curve = candles.map((c, i) => ({ time: c.time, strategy_pct: i * 0.09, buy_hold_pct: (c.close / candles[0]!.close - 1) * 100, drawdown_pct: Math.max(0, 6 * Math.sin(i / 9)) }));
+      const track: T.Track = {
+        from: candles[0]!.time.slice(0, 10), total_pct: 14.3, yearly_pct: 10.8, worst_drop_pct: 6, hold_total_pct: 12.1, hold_yearly_pct: 9.4, hold_worst_drop_pct: 15.2,
+        months: ["01", "02", "03"].map((m, i) => ({ month: `2026-${m}-01`, held: symbols.slice(i, i + hold), shares: hold, return_pct: i - 0.8 })), curve,
+      };
+      return {
+        settings: structuredClone(settings.rotation), sample: settings.sample_data, month, held, shares: hold, recorded: settings.rotation.on ? stamp(now) : null,
+        changes: [{ symbol: symbols.at(-1)!, move: "sell" }, ...held.map((symbol, i) => ({ symbol, move: i ? "keep" : "buy" }) as const)],
+        ranks: symbols.map((symbol, i) => ({ symbol, score_pct: 12 - i * 2.4, rising: i < 5, held: i < hold })),
+        ahead: held, last_candle: candles.at(-1)!.time, behind: [], backtest: track, result: { ...track, from: null, months: [], curve: [] },
+      };
+    },
+    updateRotation: async () => ({ left: [], downloaded: 0, problems: [] }),
+    onRotationRecorded: async () => () => {},
+    scorecard: async (horizon) => ({
+      card: { horizon, agreed: { count: 4, mean_pct: 1.2 }, disagreed: { count: 2, mean_pct: -0.3 } },
+      conclusive: false,
+      rows: [{ signal: signal("AAPL"), after_pct: 1.4 }],
+    }),
+    ask: async (_symbol, _timeframe, _history, question, onReply) => {
+      const reply = `Sample answer to “${question}”. The **recent low** is marked.\n\n- Support: \`187\`\n- Resistance: \`240\`, from ~238 to ~241`;
+      for (const space of reply.matchAll(/ /g)) {
+        onReply(reply.slice(0, space.index));
+        await new Promise((next) => setTimeout(next, 5));
+      }
+      return {
+        reply,
+        drawings: [{ label: "Recent low", kind: "level", price: Math.min(...candles.slice(-30).map((c) => c.low)) }],
+        left_out: [],
+      };
+    },
+    agenda: async () => ({
+      windows: [event("Core CPI m/m", "USD", "high", 3), event("Retail Sales", "USD", "medium", 9), event("Building Permits", "USD", "low", 15)],
+      blackout: null,
+    }),
+    sentiment: async (symbol) => {
+      const read: T.Sentiment = {
+        symbol,
+        at: stamp(now),
+        mood: "bullish",
+        confidence: "low",
+        summary: "Made-up reading of made-up news.",
+        drivers: [{ headline: "Sample headline", url: "https://example.com/story", leaning: "bullish" }],
+      };
+      readings.set(symbol, read);
+      return read;
+    },
+    lastSentiment: async (symbol) => readings.get(symbol) ?? null,
+    nextRun: async () => (settings.auto_run ? stamp(now + DAY) : null),
     openLink: async () => {},
     onRunFinished: async () => () => {},
     onSettingsChanged: async () => () => {},

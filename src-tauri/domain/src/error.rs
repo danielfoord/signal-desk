@@ -13,6 +13,7 @@ pub enum DomainError {
     /// A strategy's code doesn't work.
     Code(Fault),
     UnknownInstrument(String),
+    InvalidDrawing(String),
     NotEnoughCandles {
         needed: usize,
         have: usize,
@@ -29,6 +30,7 @@ impl fmt::Display for DomainError {
             Self::Code(fault) => write!(f, "{fault}"),
             Self::InvalidSettings(why) => write!(f, "bad settings: {why}"),
             Self::UnknownInstrument(s) => write!(f, "{s} is not on the watchlist"),
+            Self::InvalidDrawing(why) => write!(f, "drawing left out: {why}"),
             Self::NotEnoughCandles { needed, have } => write!(f, "needs {needed} candles, has {have}"),
         }
     }

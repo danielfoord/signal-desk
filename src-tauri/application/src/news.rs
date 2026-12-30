@@ -1,11 +1,12 @@
-//! Scheduled news, around which nothing new is opened.
+//! Scheduled news and what the headlines say.
 
 use crate::{AppError, Desk};
 use chrono::{NaiveDateTime, TimeDelta};
 use serde::Serialize;
 use signaldesk_domain::{
-    calendar::Calendar,
+    calendar::{Calendar, Window},
     market::{Instrument, Symbol},
+    sentiment::Sentiment,
     settings::Settings,
 };
 
@@ -20,9 +21,10 @@ pub struct Blackout {
     pub until: Option<NaiveDateTime>,
 }
 
-/// What scheduled news does to one instrument now.
+/// One instrument's scheduled news.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Agenda {
+    pub windows: Vec<Window>,
     pub blackout: Option<Blackout>,
 }
 
@@ -68,7 +70,30 @@ impl Desk {
         let settings = self.settings()?;
         let instrument = settings.instrument(symbol)?;
         let (calendar, _) = self.current_calendar(&settings);
-        Ok(Agenda { blackout: self.blackout(&settings, instrument, calendar.as_ref()) })
+        let windows = calendar.as_ref().map(|c| settings.news_guard.windows(&c.events, instrument)).unwrap_or_default();
+        Ok(Agenda { windows, blackout: self.blackout(&settings, instrument, calendar.as_ref()) })
+    }
+
+    /// The last reading of the news, without asking for a new one.
+    pub fn last_sentiment(&self, symbol: &Symbol) -> Result<Option<Sentiment>, AppError> {
+        Ok(self.sentiments.load(symbol)?)
+    }
+
+    /// How the news leans. A reading a few hours old is used again unless `again` is asked for.
+    pub fn sentiment(&self, symbol: &Symbol, again: bool) -> Result<Sentiment, AppError> {
+        let settings = self.settings()?;
+        let instrument = settings.instrument(symbol)?;
+        let now = self.clock.now();
+        if let Some(last) = self.sentiments.load(symbol)?
+            && !again
+            && last.is_current(now)
+        {
+            return Ok(last);
+        }
+        let key = self.credential()?;
+        let read = self.claude.sentiment(&key, &settings.model, instrument, now)?.tidied();
+        self.sentiments.save(&read)?;
+        Ok(read)
     }
 }
 
@@ -119,8 +144,30 @@ mod tests {
         let (desk, world) = guarded();
         world.add_event(Impact::Low, 10);
         for _ in 0..3 {
-            assert_eq!(desk.agenda(&symbol()).unwrap().blackout, None);
+            let agenda = desk.agenda(&symbol()).unwrap();
+            assert_eq!((agenda.windows.len(), agenda.blackout), (1, None));
         }
         assert_eq!(world.calendar_fetches(), 1);
+    }
+
+    #[test]
+    fn a_reading_is_kept_for_a_while_and_informs_the_review() {
+        let (desk, world) = guarded();
+        assert_eq!(desk.last_sentiment(&symbol()).unwrap(), None);
+        desk.analyse(Timeframe::D1, true).unwrap();
+        assert!(world.reviewed_with_news());
+        desk.sentiment(&symbol(), false).unwrap();
+        assert_eq!(world.readings(), 1);
+        desk.sentiment(&symbol(), true).unwrap();
+        assert_eq!(world.readings(), 2);
+    }
+
+    #[test]
+    fn a_review_goes_ahead_if_the_news_cannot_be_read() {
+        let (desk, world) = guarded();
+        world.fail_sentiment();
+        let report = desk.analyse(Timeframe::D1, true).unwrap();
+        assert_eq!(report.outcomes[0].signal.action, Action::Buy);
+        assert!(report.problems.iter().any(|(s, e)| s == "AAPL" && e.to_string().contains("search")));
     }
 }

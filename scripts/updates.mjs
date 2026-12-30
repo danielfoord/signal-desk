@@ -31,7 +31,7 @@ export const plain = (notes) =>
     .replace(/^## .*$/gm, "")
     .replace(/^### /gm, "")
     .replace(/^- /gm, "• ")
-    .replace(/ \(\[#\d+\]\([^)]*\)\)/g, "")
+    .replace(/ \((?:\[#\d+\]\([^)]*\)|#\d+)\)/g, "")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replaceAll("**", "")
     .replace(/\n{3,}/g, "\n\n")

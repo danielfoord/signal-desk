@@ -24,7 +24,7 @@ pub use calendar::ForexFactory;
 pub use claude::Anthropic;
 pub use claude_code::ClaudeCode;
 pub use exports::Exports;
-pub use files::{CsvCandles, JsonCalendar, JsonRequests, JsonlJournal, TomlSettings};
+pub use files::{CsvCandles, JsonCalendar, JsonRequests, JsonSentiments, JsonlJournal, JsonlRotation, TomlSettings};
 pub use keychain::{Keychain, Vault};
 pub use metatrader::MetaTrader;
 pub use mql5::indicator;
@@ -70,12 +70,15 @@ pub fn desk(folder: &Path) -> Desk {
         webhook: Box::new(HttpWebhook),
         sample: Box::new(Sample),
         clock: Box::new(SystemClock),
+        sentiments: Box::new(JsonSentiments::new(folder.join("sentiment"))),
         calendar_feed: Box::new(ForexFactory::default()),
         calendar_store: Box::new(JsonCalendar::new(folder.join("calendar.json"))),
         exporter: Box::new(Exports::new(downloads().unwrap_or_else(|| folder.join("exports")))),
         scripts: Box::new(Rhai),
         requests: Box::new(JsonRequests::new(folder.join("show.json"))),
-        rate_candles: Box::new(CsvCandles::new(candles.join("rates")).or(folder.join("rates"))),
+        rotation_candles: Box::new(CsvCandles::new(candles.join("rotation")).or_apart(folder.join("rotation"))),
+        rotation_journal: Box::new(JsonlRotation::new(folder.join("rotation.jsonl"))),
+        rate_candles: Box::new(CsvCandles::new(candles.join("rates"))),
     }
 }
 

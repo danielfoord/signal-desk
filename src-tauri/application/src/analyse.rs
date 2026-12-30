@@ -44,7 +44,7 @@ impl RunReport {
 /// How many candles Claude gets to see.
 const SEEN_BY_CLAUDE: usize = 60;
 
-fn snapshot(plan: Plan, instrument: &Instrument, series: &Series, timeframe: Timeframe, sizing: &Sizing) -> Option<Snapshot> {
+pub(crate) fn snapshot(plan: Plan, instrument: &Instrument, series: &Series, timeframe: Timeframe, sizing: &Sizing) -> Option<Snapshot> {
     let candles = series.candles();
     let last = series.last()?;
     let i = candles.len() - 1;
@@ -64,6 +64,8 @@ fn snapshot(plan: Plan, instrument: &Instrument, series: &Series, timeframe: Tim
         atr_14: indicators::atr(candles, 14)[i],
         last_candles: candles[candles.len().saturating_sub(SEEN_BY_CLAUDE)..].to_vec(),
         backtest_recent: recent.stats,
+        news: None,
+        blackout: None,
     })
 }
 
@@ -155,8 +157,15 @@ impl Desk {
         }
         // A failed review journals nothing, so that the next run tries again.
         let said = match snapshot(plan, instrument, &series, timeframe, &settings.sizing) {
-            Some(snapshot) if review && proposal.needs_review() && blackout.is_none() => {
+            Some(mut snapshot) if review && proposal.needs_review() && blackout.is_none() => {
                 let key = self.credential()?;
+                if settings.news_in_review && !settings.sample_data {
+                    // The review goes ahead without the news if it can't be read.
+                    match self.sentiment(&instrument.symbol, false) {
+                        Ok(read) => snapshot.news = Some(read),
+                        Err(e) => warnings.push(e),
+                    }
+                }
                 Some(self.claude.review(&key, &settings.model, &snapshot)?)
             }
             _ => None,

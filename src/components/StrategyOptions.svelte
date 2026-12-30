@@ -16,3 +16,6 @@
     {#each desk.settings.strategies as s (s.name)}<option value={s.name}>{name(s)}</option>{/each}
   </optgroup>
 {/if}
+<optgroup label="Ready-made">
+  {#each desk.readyMade as p (p.name)}<option value={p.name}>{name(p)}</option>{/each}
+</optgroup>

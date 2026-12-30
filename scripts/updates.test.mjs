@@ -21,6 +21,6 @@ test("a file that is missing, double or signed with another key stops the releas
 });
 
 test("the notes are plain lines, without links and numbers", () => {
-  const notes = "## 0.2.0 — 2026-12-23\n\n### Features\n\n- One ([#1](https://x/1))\n- **mcp:** Two (**breaking**) ([#2](https://x/2))\n\n### Fixes\n\n- See [this](https://x)\n";
-  assert.equal(plain(notes), "Features\n\n• One\n• mcp: Two (breaking)\n\nFixes\n\n• See this");
+  const notes = "## 0.2.0 — 2026-12-23\n\n### Features\n\n- One ([#1](https://x/1))\n- **mcp:** Two (**breaking**) ([#2](https://x/2))\n\n### Fixes\n\n- See [this](https://x)\n- Three (#3)\n";
+  assert.equal(plain(notes), "Features\n\n• One\n• mcp: Two (breaking)\n\nFixes\n\n• See this\n• Three");
 });

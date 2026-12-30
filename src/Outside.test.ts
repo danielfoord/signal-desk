@@ -95,7 +95,7 @@ it("opens the backtest it is asked for, with the strategy as it is saved", async
   // Something that was tried and not saved.
   await type(/^stop$/i, "3");
   await waitFor(() => expect(backtest.mock.calls.some(([, , , rules]) => rules?.code === code(3))).toBe(true), { timeout: 3000 });
-  await click("Strategies");
+  await click("Scorecard");
   await outside((s) => (s.strategies[0] = dips(7)));
   const terms = { cost_bps: 1, funds: { start: 10_000, monthly: 0 } };
   ask({ symbol: "EUR/USD", timeframe: "1h", last: 250, strategy: "Dips", terms });
@@ -112,16 +112,16 @@ it("shows what it is asked for on the screen that is open already", async () => 
 });
 
 it("waits with a request until Claude has answered", async () => {
-  const { api, ask, again } = await open("Strategies");
-  let answer = (_: Awaited<ReturnType<typeof api.draftStrategy>>) => {};
-  api.draftStrategy = () => new Promise((done) => (answer = done));
-  await fireEvent.input(screen.getByRole("textbox", { name: /Claude/ }), { target: { value: "buy dips" } });
-  await click("Draft with Claude");
+  const { api, ask, again } = await open("Claude drawings");
+  let answer = (_: Awaited<ReturnType<typeof api.ask>>) => {};
+  api.ask = () => new Promise((done) => (answer = done));
+  await fireEvent.input(screen.getByLabelText("Message Claude"), { target: { value: "levels?" } });
+  await click("Send");
   ask({ symbol: "AAPL", timeframe: "1week", last: null, strategy: null, terms: {} });
   await new Promise((next) => setTimeout(next, 20));
-  expect(screen.queryByRole("combobox", { name: "Period" })).toBeNull();
-  answer({ rules: dips(5), notes: "Done." });
-  expect(await screen.findByText("Done.")).toBeTruthy();
+  expect(screen.queryByRole("combobox", { name: "Instrument" })).toBeNull();
+  answer({ reply: "None.", drawings: [], left_out: [] });
+  expect(await screen.findByText("None.")).toBeTruthy();
   again();
   expect(await screen.findByText(/AAPL 1W · 110 bars · run at/)).toBeTruthy();
 });

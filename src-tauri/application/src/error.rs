@@ -18,6 +18,8 @@ pub enum AppError {
     Domain(DomainError),
     Port(PortError),
     NoData(String),
+    /// The rotation can't be tested without a year of its first fund.
+    NoFund(String),
     /// Lots can't be counted without what a pound is in the currency of the price.
     NoRate {
         symbol: String,
@@ -33,6 +35,12 @@ impl fmt::Display for AppError {
             Self::Domain(e) => e.fmt(f),
             Self::Port(e) => e.fmt(f),
             Self::SignedOut => f.write_str("not signed in to Claude: sign in from Settings"),
+            Self::NoFund(symbol) => {
+                write!(
+                    f,
+                    "it takes a year of candles of {symbol}, the rotation's first fund: get the funds' candles on the Rotation screen"
+                )
+            }
             Self::NoRate { symbol, pair, why } => {
                 write!(f, "lots of {symbol} need the rate of {pair}: {why}. Set the smallest lot to 0 to test it in any size")
             }

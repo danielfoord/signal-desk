@@ -2,8 +2,8 @@ import { EditorView } from "@codemirror/view";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "./App.svelte";
-import { breakout, fakeApi } from "./lib/fake";
-import type { Rules } from "./lib/types";
+import { fakeApi } from "./lib/fake";
+import type { HeldBack, Rules } from "./lib/types";
 
 // jsdom has no canvas to draw a chart on.
 vi.mock("./components/Chart.svelte", async () => ({ default: (await import("./test/Blank.svelte")).default }));
@@ -29,8 +29,6 @@ const click = async (name: string | RegExp) => {
   await waitFor(() => expect(find().disabled).toBe(false));
   await fireEvent.click(find());
 };
-/** What an input says about itself, and why. */
-const says = (text: string) => screen.queryAllByText(text).map((e) => (e.closest("[title]") as HTMLElement | null)?.title ?? "");
 const statistics = () => screen.getByRole("complementary", { name: "Statistics" }).textContent;
 const editor = async () => EditorView.findFromDOM(await screen.findByRole("textbox", { name: "Code" }))!;
 const write = async (text: string) => {
@@ -66,7 +64,7 @@ it("tests again as soon as a number changes, beside what it was before", async (
     ["AAPL", "1day", null, null, {}],
   ]);
   expect(statistics()).toMatch(/Before\s*Now/);
-  expect(statistics()).toMatch(/Max drawdown\s*1\.9%\s*3\.8%/);
+  expect(statistics()).toMatch(/First £1 became\s*£1\.02\s*£1\.03/);
   expect(screen.getByText("was 1")).toBeTruthy();
   await type("Largest position %", "30");
   expect((await asked(4)).at(-1)?.[4]).toEqual({ sizing: { risk_pct: 2, most_pct: 30, total_pct: 5, stop_pct: 5, leverage: 1 } });
@@ -81,14 +79,18 @@ it("says what becomes of the money, with what is added each month", async () => 
   const { api, asked } = await open();
   const mine = () => screen.getByLabelText("Your money").textContent!;
   expect(mine()).toMatch(/You put in\s*£[\d,]+\s*£3,000, then £300 × \d/);
+  // The two returns differ, so the screen says why.
+  expect(statistics()).toMatch(/had less time, so your profit on all you put in is another figure: \+\d+\.\d%/);
   await type("Starting capital £", "1000");
   await type("Added each month £", "0");
   expect((await asked(3))[1]?.[4]).toEqual({ funds: { start: 1000, monthly: 0 } });
   // 1.58% of 1,000 is made, and holding makes 5.45%.
-  await waitFor(() => expect(mine()).toMatch(/You put in\s*£1,000\s*You end with/));
+  await waitFor(() => expect(mine()).toMatch(/£1,000\s*All at the start/));
   expect(mine()).toMatch(/You end with\s*£1,016\s*Before: £/);
-  expect(mine()).toMatch(/Profit\s*\+£15\.8\d?\s*\+£\d\.\d\d a month/);
-  expect(mine()).toMatch(/Buy and hold\s*£1,055/);
+  expect(mine()).toMatch(/Profit\s*\+£15\.8\d?\s*\+1\.6% on the £1,000 you put in/);
+  expect(statistics()).toContain("First £1 became");
+  expect(statistics()).not.toContain("had less time");
+  expect(mine()).toMatch(/Buy and hold\s*£1,055\s*£38\.\d\d more than the strategy/);
   expect(mine()).toMatch(/Over\s*4 months/);
   expect(screen.getByRole("region", { name: "Trades" }).textContent).toMatch(/£125/);
   await click("Save money");
@@ -101,58 +103,74 @@ it("says what becomes of the money, with what is added each month", async () => 
   expect(screen.getByRole("heading", { name: "Growth of the first £1" })).toBeTruthy();
 });
 
-it("says which limit sets the size and which does nothing, and when a change made no difference", async () => {
+it("says which limit holds the trades back, and when a change made no difference", async () => {
   const { asked } = await open();
+  const inputs = () => screen.getByRole("complementary", { name: "Inputs" }).textContent!;
   // 1% at a stop of 8% is a position of 12.5%, which is under the largest.
-  expect(says("Sets the size")).toEqual(["Holds back every trade."]);
-  expect(says("Does nothing here")[0]).toBe("At 1% risk a position is about 12.5% of the account, so this only counts below that.");
+  expect(inputs()).toMatch(/Risk per trade %\s*Holds back every trade\.\s*Largest position %\s*Does nothing here\. At 1% risk a position is about 12\.5% of the account, so this only counts below that\./);
   expect(screen.queryByText("No figure changed.")).toBeNull();
   await type("Largest position %", "40");
   await asked(3);
-  await screen.findByText("No figure changed.");
+  expect((await screen.findByText("No figure changed.")).parentElement!.textContent).toContain("Position size on the left says what holds your trades back");
   // Two that stop a trade at the same size have to be raised together.
   await type("Largest position %", "12.5");
   await asked(4);
-  await waitFor(() => expect(says("Sets the size")).toEqual(["Raise Largest position too: it stops trades at the same size.", "Raise Risk per trade too: it stops trades at the same size."]));
+  await waitFor(() => expect(inputs()).toContain("Raise Largest position too: it stops trades at the same size."));
+  expect(inputs()).toContain("Raise Risk per trade too: it stops trades at the same size.");
   await type("Risk per trade %", "2");
   await asked(5);
   await waitFor(() => expect(screen.queryByText("No figure changed.")).toBeNull());
+});
+
+it("goes by what holds most of the trades back", async () => {
+  const { api } = await open();
+  const { backtest } = api;
+  const held_back: HeldBack[] = [{ by: ["risk"], signals: 1, asks_pct: 12.5 }, { by: ["risk", "most"], signals: 80, asks_pct: 12.5 }, { by: ["total", "account"], signals: 19, asks_pct: 12.5 }];
+  api.backtest = async (...of) => ({ ...(await backtest(...of)), held_back: structuredClone(held_back) });
+  await click("Run backtest");
+  const inputs = screen.getByRole("complementary", { name: "Inputs" });
+  await waitFor(() => expect(inputs.textContent).toContain("The account is full by then: without more leverage, raising it changes nothing."));
+  expect(inputs.textContent).toContain("Raise Largest position too");
+  held_back[0]!.signals = 81;
+  await click("Run backtest");
+  await waitFor(() => expect(inputs.textContent).toContain("Holds back 81 of 180 trades by itself."));
 });
 
 it("offers the largest position that more risk needs, and changes it only when asked", async () => {
   const { asked } = await open();
   await type("Risk per trade %", "3");
   await asked(3);
-  await screen.findByText("Capped by Largest position.");
-  expect(says("Capped by Largest position.")).toEqual(["3% risk needs a position of about 37.5% of the account"]);
+  const capped = (await screen.findByText("Capped.")).parentElement!;
+  expect(capped.textContent).toMatch(/3% risk needs a position of about 37.5%, but Largest position is 20%/);
   expect(field("Largest position %").value).toBe("20");
   await click("Set Largest to 37.5%");
   expect((await asked(4)).at(-1)?.[4]).toMatchObject({ sizing: { risk_pct: 3, most_pct: 37.5 } });
-  await waitFor(() => expect(screen.queryByText("Capped by Largest position.")).toBeNull());
+  await waitFor(() => expect(screen.queryByText("Capped.")).toBeNull());
   // It never offers more than half of the account.
   await type("Risk per trade %", "9");
   await asked(5);
-  await screen.findByText("Capped by Largest position.");
+  expect((await screen.findByText("Capped.")).parentElement!.textContent).toContain("more than the whole account");
   expect(screen.queryByRole("button", { name: /Set Largest/ })).toBeNull();
 });
 
-it("tests leverage, and says what it costs and what the broker closed", async () => {
+it("tests leverage, and says what it is held back by, what it costs and what the broker closed", async () => {
   const { api, backtest } = await open();
+  const inputs = () => screen.getByRole("complementary", { name: "Inputs" }).textContent!;
   // A position of 12.5% needs nothing borrowed.
-  expect(says("Does nothing here").at(-2)).toMatch(/^It counts once your positions together are worth more than the account\. They reach 12\.5% of it\./);
+  expect(inputs()).toMatch(/Leverage ×\s*Does nothing here\. It counts once your positions together are worth more than the account\. They reach 12\.5% of it\./);
   await type("Risk per trade %", "20");
   await type("Largest position %", "400");
   await type("Leverage ×", "2");
-  await waitFor(() => expect(backtest).toHaveBeenCalledWith("AAPL", "1day", null, null, { sizing: expect.objectContaining({ risk_pct: 20, most_pct: 400, leverage: 2 }) }));
-  await waitFor(() => expect(says("Sets the size")).toEqual(["Holds back every trade."]));
-  expect(screen.queryByText(/The broker closed/)).toBeNull();
+  await waitFor(() => expect(inputs()).toMatch(/Leverage × ?was 1\s*Holds back every trade\./));
+  expect(backtest).toHaveBeenCalledWith("AAPL", "1day", null, null, { sizing: expect.objectContaining({ risk_pct: 20, most_pct: 400, leverage: 2 }) });
+  expect(inputs()).not.toContain("The broker closed");
   // Shares have no overnight cost in the settings, and borrowing isn't free.
-  expect(says("Borrowing is free here.")).toEqual(["Overnight is 0 for AAPL, so these figures are too good"]);
+  expect(inputs()).toContain("Overnight is 0 for AAPL.");
   await click("Set Overnight to 2.4 bps");
-  await waitFor(() => expect(screen.queryByText("Borrowing is free here.")).toBeNull());
+  await waitFor(() => expect(inputs()).not.toContain("Borrowing is free"));
   expect(field("Overnight, bps a day").value).toBe("2.4");
   await type("Leverage ×", "5");
-  await screen.findByText("The broker closed 1 position.");
+  await waitFor(() => expect(inputs()).toContain("The broker closed 1 position."));
   expect(screen.getByRole("region", { name: "Trades" }).textContent).toContain("by broker");
   await click("Save position size");
   await waitFor(async () => expect((await api.settings()).sizing.leverage).toBe(5));
@@ -160,51 +178,58 @@ it("tests leverage, and says what it costs and what the broker closed", async ()
 
 it("says why leverage does nothing and what it would take, and is right about that", async () => {
   const { api } = await open();
-  const nothing = () => says("Does nothing here").join("\n");
+  const inputs = () => screen.getByRole("complementary", { name: "Inputs" }).textContent!;
   await type("Leverage ×", "5");
   expect(await screen.findByText("No figure changed.")).toBeTruthy();
   await type("Largest position %", "5");
-  await waitFor(() => expect(nothing()).toContain("They reach 5% of it. That takes Largest position over 100%, Risk per trade over 8% and Risk of all positions over 8%."));
+  await waitFor(() => expect(inputs()).toContain("They reach 5% of it. That takes Largest position over 100%, Risk per trade over 8% and Risk of all positions over 8%."));
+  // What brokers lend is beside the point until something is borrowed.
+  expect(inputs()).not.toContain("UK brokers lend");
   await type("Largest position %", "110");
   await type("Risk per trade %", "8.8");
   await type("Risk of all positions %", "9");
-  await waitFor(() => expect(says("Not reached")).toEqual(["Your positions reach 1.1× the account, so more than that changes nothing."]));
+  await waitFor(() => expect(inputs()).toMatch(/Leverage × ?was 1\s*Not reached\. Your positions reach 1\.1× the account, so more than that changes nothing\./));
+  await type("Leverage ×", "1");
+  await waitFor(() => expect(inputs()).toMatch(/Leverage ×\s*Raise Largest position|Leverage ×\s*Raise Risk per trade|Leverage ×\s*Holds back/));
   // Stops can be too far away for it.
   const { backtest } = api;
   api.backtest = async (...of) => ({ ...(await backtest(...of)), held_back: [{ by: ["risk"], signals: 1, asks_pct: 5 }], reached: { account_pct: 5, risk_pct: 1, lent: 5 } });
   await click("Put back position size");
-  await waitFor(() => expect(nothing()).toContain("With stops this far away it can’t: that takes 20% risk per trade, and 10% is the most."));
+  await waitFor(() => expect(inputs()).toContain("With stops this far away it can’t: that takes 20% risk per trade, and 10% is the most."));
 });
 
 it("says where more leverage than brokers lend changes nothing", async () => {
   await open();
+  const inputs = () => screen.getByRole("complementary", { name: "Inputs" }).textContent!;
   await type("Risk per trade %", "80");
   await type("Largest position %", "900");
   await type("Leverage ×", "6");
-  await waitFor(() => expect(says("Sets the size")).toEqual(["UK brokers lend no more than 5× here, so more changes nothing."]));
+  await waitFor(() => expect(inputs()).toContain("UK brokers lend no more than 5× here, so more changes nothing."));
 });
 
-it("says when the default stop does nothing, and tests another one", async () => {
+it("says which trades got the default stop, and tests another one", async () => {
   const { api, asked } = await open();
-  expect(says("Does nothing here").at(-1)).toBe("The strategy sets its own stops");
+  const inputs = screen.getByRole("complementary", { name: "Inputs" });
+  expect(inputs.textContent).toContain("Not used: the strategy sets its own stops.");
   const { backtest } = api;
   api.backtest = async (...of) => ({ ...(await backtest(...of)), default_stops: 1 });
   await type("Default stop %", "8");
   expect((await asked(3))[1]?.[4]).toMatchObject({ sizing: { risk_pct: 1, stop_pct: 8 } });
-  await waitFor(() => expect(says("Does nothing here")).not.toContain("The strategy sets its own stops"));
+  await waitFor(() => expect(inputs.textContent).toContain("Used for every trade: the strategy gives it no stop."));
 });
 
-it("tests shorts where they are off, says where that does nothing, and saves it for that instrument alone", async () => {
+it("tests shorts where they are off, says why there are none, and saves it for that instrument alone", async () => {
   const { api, asked } = await open();
-  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Allow shorts" }).value).toBe("off");
+  expect(screen.getByText("Off for AAPL, so shorts are left out there.")).toBeTruthy();
   await choose("Allow shorts", "on");
   expect((await asked(3)).slice(1).map((of) => of[4].short)).toEqual([true, undefined]);
+  await waitFor(() => expect(screen.queryByText(/so shorts are left out/)).toBeNull());
   await click("Save shorts");
   await waitFor(async () => expect((await api.settings()).instruments.map((i) => i.short ?? null)).toEqual([true, null, null]));
   const { backtest } = api;
   api.backtest = async (...of) => ({ ...(await backtest(...of)), goes_short: false });
   await click("Run backtest");
-  await waitFor(() => expect(screen.getByRole("combobox", { name: "Allow shorts" }).closest(".box")!.textContent).toContain("Does nothing here"));
+  expect((await screen.findByText("No shorts to test.")).parentElement!.textContent).toContain("This strategy never goes short");
 });
 
 it("rounds down to lots, says what a signal below the smallest would take, and tests another one", async () => {
@@ -212,15 +237,16 @@ it("rounds down to lots, says what a signal below the smallest would take, and t
   const inputs = () => screen.getByRole("complementary", { name: "Inputs" }).textContent!;
   const trades = () => screen.getByRole("region", { name: "Trades" }).textContent!;
   // Shares have no lots, so there is nothing to round.
-  expect(screen.queryByRole("spinbutton", { name: "Smallest lot" })).toBeNull();
+  expect(field("Smallest lot").placeholder).toBe("0");
+  expect(inputs()).toContain("Shares are traded in any size, so this does nothing here.");
   expect(screen.queryByRole("columnheader", { name: "Lots" })).toBeNull();
   await choose("Instrument", "EUR/USD");
   await asked(2);
-  await waitFor(() => expect(field("Smallest lot").placeholder).toBe("0.01"));
+  expect(field("Smallest lot").placeholder).toBe("0.01");
   // An eighth of £3,000 is £375, and 0.01 lots are £800.
-  await waitFor(() => expect(inputs()).toContain("1 of 1 signals came to less than a lot."));
-  expect(says("1 of 1 signals came to less than a lot.")[0]).toBe("Typically £375 was allowed, and the smallest lot was worth £800. One would take Largest position 26.7% and Risk per trade 2.2%, or an account about 2.2 times as large.");
-  expect(inputs()).toContain("0.01 lots of EUR/USD = 1,000 units, £800");
+  await waitFor(() => expect(inputs()).toContain("1 of 1 signals came to less than a lot, so nothing was opened."));
+  expect(inputs()).toContain("Typically £375 was allowed, and the smallest lot was worth £800. One would take Largest position 26.7% and Risk per trade 2.2%, or an account about 2.2 times as large.");
+  expect(inputs()).toContain("0.01 lots of EUR/USD are 1,000 units, worth £800 at the last price, with £1 at 1.3432 USD.");
   expect(trades()).toContain("No trades. The positions came to less than the smallest lot.");
   await type("Smallest lot", "0.001");
   await waitFor(() => expect(backtest).toHaveBeenCalledWith("EUR/USD", "1day", null, null, { smallest_lot: 0.001 }));
@@ -244,7 +270,34 @@ it("says so where nobody knows how many units a lot has", async () => {
   const { backtest } = api;
   api.backtest = async (...of) => ({ ...(await backtest(...of)), lots: [], too_small: [] });
   await choose("Instrument", "XAU/USD");
-  await screen.findByText("XAU/USD: set Units in a lot in Settings.");
+  expect((await screen.findByText("XAU/USD is tested in any size.")).parentElement!.textContent).toContain("Say so in Settings");
+});
+
+it("tests the rotation by its picks of each month, whatever strategy is chosen", async () => {
+  const { api } = await open();
+  const together = vi.spyOn(api, "backtestTogether");
+  const value = (name: string) => screen.getByRole<HTMLSelectElement>("combobox", { name }).value;
+  await type("Risk per trade %", "2");
+  await choose("Timeframe", "4h");
+  await choose("Strategy", ORB);
+  await choose("Instrument", "*rotation");
+  await screen.findByText(/Rotation, month by month 1D/);
+  // Neither the strategy nor its size has a part in it.
+  expect(together).toHaveBeenLastCalledWith("rotation", null, null, {});
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Strategy" }).disabled).toBe(true);
+  expect(screen.queryByRole("spinbutton", { name: "Risk per trade %" })).toBeNull();
+  const months = [...screen.getByRole("region", { name: "Months" }).querySelectorAll("tbody tr")].map((row) => [...row.children].map((cell) => cell.textContent));
+  expect(months[0]).toEqual(["2026-12", "TLT", "EFA, EEM", "IWM", "", "-0.6%"]);
+  expect(months.at(-1)).toEqual(["2026-09", "SPY, QQQ, IWM", "", "", "", "+1.2%"]);
+  // The number of funds can be tried and saved.
+  await type("Hold at once", "2");
+  await waitFor(() => expect(together).toHaveBeenCalledWith("rotation", null, null, { hold: 2 }));
+  await click("Save rotation");
+  await waitFor(async () => expect((await api.settings()).rotation.hold).toBe(2));
+  // What was chosen for the others is still there.
+  await choose("Instrument", "AAPL");
+  await screen.findByText(/AAPL 4H/);
+  expect([value("Strategy"), value("Timeframe"), field("Risk per trade %").value]).toEqual([ORB, "4h", "2"]);
 });
 
 it("waits for a number to be there", async () => {
@@ -304,8 +357,8 @@ it("saves a strategy that is open on the Strategies screen there too", async () 
   expect((await editor()).state.doc.toString()).toContain("STOP = 7.0");
 });
 
-it("has the numbers of conditions as inputs, and saves them", async () => {
-  const { api, backtest } = await open(breakout);
+it("has the numbers of conditions as inputs, and saves a ready-made strategy as the user's own", async () => {
+  const { api, backtest } = await open();
   await choose("Strategy", ORB);
   await type("Stop loss %", "1.5");
   await waitFor(() => expect(backtest.mock.calls.some(([, , , rules]) => rules?.stop_pct === 1.5)).toBe(true));
@@ -332,12 +385,12 @@ it("tests code as it is typed, unless it has a fault", async () => {
 it("tries costs on the whole watchlist without saving them", async () => {
   const { api } = await open();
   const together = vi.spyOn(api, "backtestTogether");
-  await choose("Instrument", "*watchlist");
   await choose("Strategy", "*");
+  await choose("Instrument", "*watchlist");
   await screen.findByText(/Whole watchlist/);
   // Each instrument has its own.
   expect(field("Each order, bps")).toMatchObject({ value: "", placeholder: "own" });
-  expect(screen.getByText("Each follows its own.")).toBeTruthy();
+  expect(screen.getByText(/Each instrument follows its own\./)).toBeTruthy();
   await type("Each order, bps", "4");
   await waitFor(() => expect(together).toHaveBeenCalledWith({ watchlist: "1day" }, null, "followed", { cost_bps: 4 }));
   expect(screen.getByRole("button", { name: "Put back costs" })).toBeTruthy();
@@ -347,17 +400,16 @@ it("tries costs on the whole watchlist without saving them", async () => {
 });
 
 it("changes nothing but what is changed", async () => {
-  const { api, backtest } = await open(dips, breakout);
+  const { api, backtest } = await open(dips);
   await api.saveSettings({ ...(await api.settings()), instruments: (await api.settings()).instruments.map((i) => ({ ...i, strategy: i.symbol === "EUR/USD" ? "Dips" : null })) });
   const top = () => ["Instrument", "Strategy", "Timeframe", "Period"].map((name) => screen.getByRole<HTMLSelectElement>("combobox", { name }).value);
-  // Lots are only there for what has them.
-  const inputs = () => screen.getAllByRole<HTMLInputElement>("spinbutton").filter((i) => i !== screen.queryByRole("spinbutton", { name: "Smallest lot" })).map((i) => i.value);
+  const inputs = () => screen.getAllByRole<HTMLInputElement>("spinbutton").map((i) => i.value);
   await type("Each order, bps", "4");
   await choose("Strategy", ORB);
   await choose("Period", "750");
   expect(top()).toEqual(["AAPL", ORB, "1day", "750"]);
   const before = inputs();
-  for (const [name, value, at] of [["Instrument", "EUR/USD", 0], ["Instrument", "*watchlist", 0], ["Timeframe", "15min", 2], ["Instrument", "AAPL", 0], ["Timeframe", "4h", 2], ["Period", "0", 3]] as const) {
+  for (const [name, value, at] of [["Instrument", "EUR/USD", 0], ["Instrument", "*watchlist", 0], ["Instrument", "*funds", 0], ["Timeframe", "15min", 2], ["Instrument", "AAPL", 0], ["Timeframe", "4h", 2], ["Period", "0", 3]] as const) {
     const expected = top().with(at, value);
     await choose(name, value);
     await waitFor(() => expect(screen.queryByText("Backtesting")).toBeNull());
@@ -369,7 +421,7 @@ it("changes nothing but what is changed", async () => {
 });
 
 it("says what doesn't go together, and lets the user choose", async () => {
-  const { api } = await open(breakout);
+  const { api } = await open();
   const { backtest } = api;
   api.backtest = async (...of) => (of[1] === "1day" ? Promise.reject("this strategy follows the trading day, so it needs shorter candles: use 15m or less") : backtest(...of));
   await choose("Strategy", ORB);
@@ -394,6 +446,13 @@ it("shows an instrument's own costs in grey, to start from", async () => {
   expect(cost.placeholder).toBe("1.5");
 });
 
+it("compares the risk with buying and holding", async () => {
+  await open();
+  const table = screen.getByRole("table", { name: "Against buy and hold" }).textContent;
+  expect(table).toMatch(/Max drawdown\s*1\.9%\s*8\.4%/);
+  expect(table).toMatch(/Sharpe\s*0\.90\s*0\.80/);
+});
+
 it("drops an answer that something newer has overtaken", async () => {
   const { api, backtest } = await open();
   const answer = api.backtest;
@@ -410,9 +469,9 @@ it("drops an answer that something newer has overtaken", async () => {
   const watch = new MutationObserver(() => seen.push(statistics()!));
   watch.observe(document.body, { subtree: true, childList: true, characterData: true });
   first();
-  await waitFor(() => expect(statistics()).toMatch(/Max drawdown.*5\.7%/));
+  await waitFor(() => expect(statistics()).toContain("£1.05"));
   watch.disconnect();
-  expect(seen.some((text) => text.includes("3.8%"))).toBe(false);
+  expect(seen.some((text) => text.includes("£1.03"))).toBe(false);
 });
 
 it("keeps the last figures when a number is refused, and says why", async () => {
@@ -421,6 +480,6 @@ it("keeps the last figures when a number is refused, and says why", async () => 
   await type("Risk per trade %", "50");
   expect((await screen.findByRole("alert")).textContent).toContain("the risk of one trade");
   expect(within(screen.getByRole("complementary", { name: "Statistics" })).getByText("Performance")).toBeTruthy();
-  expect(statistics()).toContain("1.9%");
+  expect(statistics()).toContain("£1.02");
   expect(screen.queryByText(/run at/)).toBeNull();
 });

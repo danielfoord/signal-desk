@@ -24,6 +24,8 @@ export interface Api {
   backtest(symbol: string, timeframe: T.Timeframe, last: number | null, rules: T.Rules | null, terms: T.Terms): Promise<T.Backtest>;
   /** Several instruments in one account. "followed" tests each with its own strategy; null is the built-in rule for all. */
   backtestTogether(group: T.Group, last: number | null, rules: T.Rules | "followed" | null, terms: T.Terms): Promise<T.Together>;
+  /** Ready-made strategies to start from. */
+  presets(): Promise<T.Rules[]>;
   /** The same strategy written out as code. Without one it is the built-in rule, with these numbers or those of the settings. */
   strategyCode(rules: T.Rules | null, numbers?: T.Settings["strategy"]): Promise<T.Rules>;
   /** What is wrong with a strategy's code, if anything. */
@@ -34,7 +36,18 @@ export interface Api {
   exportMql5(rules: T.Rules): Promise<string>;
   /** Claude converts it to a Pine Script strategy for TradingView. */
   exportPine(rules: T.Rules): Promise<T.Exported>;
+  rotation(): Promise<T.Rotation>;
+  /** Downloads the funds' candles that are behind, and puts the month on record if rotation is on. */
+  updateRotation(): Promise<T.RotationUpdate>;
+  /** After the schedule has put a month on record. */
+  onRotationRecorded(then: () => void): Promise<() => void>;
+  scorecard(horizon: number): Promise<T.Scorecard>;
+  /** `onReply` gets the reply so far each time there is more of it. */
+  ask(symbol: string, timeframe: T.Timeframe, history: T.ChatTurn[], question: string, onReply: (reply: string) => void): Promise<T.ChatAnswer>;
   agenda(symbol: string): Promise<T.Agenda>;
+  sentiment(symbol: string, again: boolean): Promise<T.Sentiment>;
+  lastSentiment(symbol: string): Promise<T.Sentiment | null>;
+  nextRun(): Promise<string | null>;
   openLink(url: string): Promise<void>;
   /** After a scheduled run, with what went wrong in it. */
   onRunFinished(then: (problems: T.Run["problems"]) => void): Promise<() => void>;
