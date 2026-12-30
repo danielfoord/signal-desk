@@ -10,6 +10,9 @@ export interface Api {
   signedIn(): Promise<boolean>;
   signIn(onStep: (step: T.SignInStep) => void): Promise<void>;
   signOut(): Promise<void>;
+  claudeCode(): Promise<T.Connection>;
+  /** Adds this app to Claude Code's tools, or takes it out. */
+  connectClaudeCode(on: boolean): Promise<T.Connection>;
   /** For the whole watchlist, on candles of this length. */
   fetchAndAnalyse(timeframe: T.Timeframe): Promise<T.Run>;
   watchlist(): Promise<T.WatchRow[]>;

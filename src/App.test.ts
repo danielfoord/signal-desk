@@ -279,6 +279,32 @@ describe("the window", () => {
     expect(said()).toEqual([]);
   });
 
+  it("adds itself to Claude Code at the press of a button, and takes itself out", async () => {
+    await open();
+    await click("Settings");
+    await fireEvent.click(await screen.findByRole("button", { name: "Add to Claude Code" }));
+    expect(await screen.findByText(/Claude Code can use SignalDesk\. Start a new session/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Remove from Claude Code" }).disabled).toBe(false));
+    await click("Remove from Claude Code");
+    expect(await screen.findByRole("button", { name: "Add to Claude Code" })).toBeTruthy();
+  });
+
+  it("shows what to type where Claude Code isn't found, and what goes wrong", async () => {
+    const api = fakeApi();
+    const { command } = await api.claudeCode();
+    api.claudeCode = async () => ({ state: "not_found", command });
+    await open(api);
+    await click("Settings");
+    expect(await screen.findByText(command)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add to Claude Code" })).toBeNull();
+    api.claudeCode = async () => ({ state: "no", command });
+    api.connectClaudeCode = async () => Promise.reject("Claude Code: it is locked");
+    await click("Terminal");
+    await click("Settings");
+    await fireEvent.click(await screen.findByRole("button", { name: "Add to Claude Code" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("it is locked");
+  });
+
   it("saves settings and keys", async () => {
     const api = await open();
     await click("Settings");

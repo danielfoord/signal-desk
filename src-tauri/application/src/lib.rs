@@ -27,7 +27,7 @@ pub use views::{BacktestView, ChartView, JournalRow, LeftOut, LotView, Mark, Mem
 
 use ports::{
     Account, CalendarFeed, CalendarStore, CandleStore, Claude, Clock, Exporter, Journal, MarketData, Requests, RotationJournal, SampleData,
-    Scripts, Secrets, SentimentStore, SettingsStore, Webhook,
+    Scripts, Secrets, SentimentStore, SettingsStore, Tools, Webhook,
 };
 
 /// Everything the use cases work with.
@@ -48,6 +48,7 @@ pub struct Desk {
     pub exporter: Box<dyn Exporter>,
     pub scripts: Box<dyn Scripts>,
     pub requests: Box<dyn Requests>,
+    pub tools: Box<dyn Tools>,
     /// Daily candles of the rotation's funds. They go back further than the watchlist's, so they are kept apart.
     pub rotation_candles: Box<dyn CandleStore>,
     pub rotation_journal: Box<dyn RotationJournal>,

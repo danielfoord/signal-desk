@@ -1,7 +1,10 @@
 //! What a program outside the window may do for the user, such as Claude Code: keep strategies and have the window show a test.
 //! It goes through the same checks as the window. Making a signal isn't among it.
 
-use crate::{AppError, Desk, ports::ToShow};
+use crate::{
+    AppError, Desk,
+    ports::{Connection, ToShow},
+};
 use signaldesk_domain::{
     DomainError,
     market::Symbol,
@@ -76,6 +79,17 @@ impl Desk {
         self.requests.waiting()
     }
 
+    /// Whether Claude Code may use this app.
+    pub fn claude_code(&self) -> Result<Connection, AppError> {
+        Ok(self.tools.connection()?)
+    }
+
+    /// Adds this app to Claude Code's tools, or takes it out. Only the window does, when the user says so.
+    pub fn connect_claude_code(&self, on: bool) -> Result<Connection, AppError> {
+        if on { self.tools.connect() } else { self.tools.disconnect() }?;
+        self.claude_code()
+    }
+
     /// Gives a request once.
     pub fn asked_to_show(&self) -> Result<Option<ToShow>, AppError> {
         Ok(self.requests.take()?)
@@ -124,6 +138,15 @@ mod tests {
         assert_eq!(desk.settings().unwrap(), settings);
         desk.follow(&symbol("AAPL"), None).unwrap();
         assert_eq!(desk.settings().unwrap().instruments[0].strategy, None);
+    }
+
+    #[test]
+    fn claude_code_gets_the_app_and_loses_it_when_the_user_says_so() {
+        use crate::ports::Connected;
+        let (desk, _) = desk(World::sample());
+        assert_eq!(desk.claude_code().unwrap().state, Connected::No);
+        assert_eq!(desk.connect_claude_code(true).unwrap().state, Connected::Yes);
+        assert_eq!(desk.connect_claude_code(false).unwrap().state, Connected::No);
     }
 
     #[test]

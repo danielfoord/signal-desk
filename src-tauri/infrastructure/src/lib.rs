@@ -3,12 +3,14 @@
 mod ant;
 mod calendar;
 mod claude;
+mod claude_code;
 mod exports;
 mod files;
 mod http;
 mod keychain;
 mod mql5;
 mod pine;
+mod program;
 mod sample;
 mod scripts;
 mod twelve_data;
@@ -20,6 +22,7 @@ mod server;
 pub use ant::Ant;
 pub use calendar::ForexFactory;
 pub use claude::Anthropic;
+pub use claude_code::ClaudeCode;
 pub use exports::Exports;
 pub use files::{CsvCandles, JsonCalendar, JsonRequests, JsonSentiments, JsonlJournal, JsonlRotation, TomlSettings};
 pub use keychain::{Keychain, Vault};
@@ -57,6 +60,7 @@ pub fn desk(folder: &Path) -> Desk {
         journal: Box::new(JsonlJournal::new(folder.join("journal.jsonl"))),
         secrets: Box::new(Keychain::system()),
         account: Box::new(Ant::new(folder.join("ant"))),
+        tools: Box::new(ClaudeCode::system()),
         market: Box::new(TwelveData::default()),
         claude: Box::new(Anthropic::default()),
         webhook: Box::new(HttpWebhook),

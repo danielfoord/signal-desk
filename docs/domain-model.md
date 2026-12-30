@@ -92,7 +92,7 @@ Claude gives its judgement and can only hold a new position back.
     Without a rate the instrument can't be tested, unless its smallest lot is 0. Signals and the figures beside a chart are in
     percent of the account and know nothing of lots.
 
-16. Another program may keep strategies, say what follows them and change the sizes, funds and costs, through the same checks as
+16. Another program, such as Claude Code once the user has added the app to it, may keep strategies, say what follows them and change the sizes, funds and costs, through the same checks as
     the window. It makes no signal, sees no key and downloads nothing: it tests on the candles that are there. An open window shows
     what was changed within a second or two. What the user has typed there and not saved stays, but what is saved from the
     window is only what the user changed, never the rest of an old copy.
@@ -100,7 +100,7 @@ Claude gives its judgement and can only hold a new position back.
 ## Layers
 
 `domain` holds the above and does no input or output. `application` holds the use cases and the ports they need.
-`infrastructure` implements the ports (files, Twelve Data, Claude, the script engine, Forex Factory's calendar, the keychain).
+`infrastructure` implements the ports (files, Twelve Data, Claude, Claude Code, the script engine, Forex Factory's calendar, the keychain).
 `src-tauri/src`, `cli` and `mcp` only call the application. In the interface, only `src/lib/tauri.ts` knows of Tauri.
 Tests in both languages fail if a layer reaches the wrong way.
 

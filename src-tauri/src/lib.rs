@@ -86,6 +86,8 @@ pub fn run() {
             commands::last_sentiment,
             commands::next_run,
             commands::asked_to_show,
+            commands::claude_code,
+            commands::connect_claude_code,
             updates::about_updates,
             updates::set_auto_update,
             updates::check_update,

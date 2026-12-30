@@ -1,7 +1,10 @@
 //! The user's Claude account, through Anthropic's `ant` command line tool. The app fetches a pinned release itself and
 //! runs nothing whose checksum differs.
 
-use crate::http::{client, failed};
+use crate::{
+    http::{client, failed},
+    program::quiet,
+};
 use sha2::{Digest, Sha256};
 use signaldesk_application::{
     PortError,
@@ -11,7 +14,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::Mutex,
 };
 
@@ -50,7 +53,7 @@ fn tar() -> PathBuf {
 
 /// Unpacks a file that is in `folder`, there.
 fn unpack(folder: &Path, file: &str) -> Result<(), PortError> {
-    let done = Command::new(tar()).current_dir(folder).arg("-xf").arg(file).output().map_err(problem)?;
+    let done = quiet(&tar()).current_dir(folder).arg("-xf").arg(file).output().map_err(problem)?;
     if !done.status.success() {
         return Err(problem(format!("`ant` could not be unpacked: {}", String::from_utf8_lossy(&done.stderr).trim())));
     }
@@ -117,7 +120,7 @@ impl Ant {
 
     /// Its output, or what it complained of.
     fn run(&self, arguments: &[&str]) -> Result<Result<String, String>, PortError> {
-        let output = Command::new(self.binary()).args(arguments).stdin(Stdio::null()).output().map_err(problem)?;
+        let output = quiet(&self.binary()).args(arguments).stdin(Stdio::null()).output().map_err(problem)?;
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
         Ok(if output.status.success() { Ok(text(&output.stdout)) } else { Err(text(&output.stderr)) })
     }
