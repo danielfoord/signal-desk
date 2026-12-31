@@ -89,6 +89,8 @@ pub struct Decided {
     pub stances: Vec<Stance>,
     /// The stop of a position that opens at each close. None where nothing says when it is wrong.
     pub stops: Vec<Option<f64>>,
+    /// The stop of a position that opens at each close, where the broker holds it: it gets out at that price, in the middle of a candle.
+    pub stop_losses: Vec<Option<f64>>,
     /// Whether the position held at each close has the default stop.
     pub by_default: Vec<bool>,
 }
@@ -236,7 +238,9 @@ impl Plan<'_> {
     /// What to hold, with the default stop where the strategy gives none. A backtest, a chart and a signal all go by this.
     pub fn decide(&self, series: &Series, timeframe: Timeframe, can_short: bool, sizing: &Sizing) -> Decided {
         let (stances, stops) = (self.stances(series, timeframe, can_short), self.stops(series, timeframe, can_short));
-        Decided { stances, stops, by_default: Vec::new() }.with_default_stop(&series.closes(), sizing.stop_pct)
+        let closes = series.closes();
+        let stop_losses = self.stop_losses(&stances, &stops, &closes);
+        Decided { stances, stops, stop_losses, by_default: Vec::new() }.with_default_stop(&closes, sizing.stop_pct)
     }
 
     fn stances(&self, series: &Series, timeframe: Timeframe, can_short: bool) -> Vec<Stance> {
@@ -266,6 +270,25 @@ impl Plan<'_> {
                     .collect()
             }
         }
+    }
+
+    /// Those of its stops that the broker holds. A position keeps the kind of stop it opened with. One on the wrong side of the
+    /// price limits nothing, so the broker gets none.
+    fn stop_losses(&self, stances: &[Stance], stops: &[Option<f64>], closes: &[f64]) -> Vec<Option<f64>> {
+        let Self::Ran(_, run) = self else { return Vec::new() };
+        if !run.stop_losses.contains(&true) {
+            return Vec::new();
+        }
+        let (mut held, mut by_broker) = (Stance::Flat, false);
+        let at = |(i, (stance, stop)): (usize, (&Stance, &Option<f64>))| {
+            let named = run.stops.get(i).copied().flatten().is_some();
+            if *stance != held || named {
+                by_broker = run.stop_losses.get(i) == Some(&true);
+            }
+            held = *stance;
+            stop.filter(|stop| by_broker && stance.sign() * (closes[i] - stop) > 0.0)
+        };
+        stances.iter().zip(stops).enumerate().map(at).collect()
     }
 
     /// The indicators it uses that share the scale of the price.
@@ -334,7 +357,7 @@ mod tests {
     fn a_position_without_a_stop_gets_the_default_one_and_is_closed_by_it() {
         use Stance::{Flat, Long, Short};
         let decided = |stances: &[Stance], stops: &[Option<f64>], closes: &[f64], pct| {
-            Decided { stances: stances.to_vec(), stops: stops.to_vec(), by_default: vec![] }.with_default_stop(closes, pct)
+            Decided { stances: stances.to_vec(), stops: stops.to_vec(), ..Decided::default() }.with_default_stop(closes, pct)
         };
         // Out at the first close past it, and not in again when the price comes back: only a new signal opens another.
         let wants = [Flat, Long, Long, Long, Long, Flat, Long, Short, Short];

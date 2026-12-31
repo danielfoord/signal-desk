@@ -35,6 +35,7 @@ Claude gives its judgement and can only hold a new position back.
 | Blackout | The time around scheduled news when no new position is opened. |
 | Sentiment | Claude's reading of public news about an instrument, with links. |
 | Stop | The price at which a position is wrong. The strategy names it when the position opens, and closes the position itself. |
+| Stop loss | A stop that the broker holds too, where the strategy says so. It gets out at that price in the middle of a candle, whether the app runs or not. |
 | Default stop | The stop of a position whose strategy gives it none: 5% from the close that decides it, until the user says otherwise. The app closes the position at the first close at or past it, and opens none until the strategy wants something else. 0 is none. |
 | Risk | What a position loses at its stop, in percent of the account. A price that jumps past the stop loses more. |
 | Size | How much of the account a position may use: the risk divided by the distance to the stop, up to the largest position. |
@@ -71,6 +72,7 @@ Claude gives its judgement and can only hold a new position back.
    Each order pays the spread of the candle it fills in: all of it when it buys, nothing when it sells. An order whose spread
    isn't known pays the usual cost, and the screen says how many did. A cost that the user tries counts for every order
    instead. The commission comes on top of each of these.
+   A stop loss is the one order inside a candle: it fills at its price, or at the open of a candle that opens past it.
 5. The scorecard judges only journalled signals. Nothing is backfilled.
 6. Sample data is never journalled.
 7. Code sees closed candles up to the one it decides, and nothing else: no files, no network, no clock. See

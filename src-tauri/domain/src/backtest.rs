@@ -238,6 +238,8 @@ struct Position {
     lots: Option<f64>,
     /// Costs and financing so far, as a part of the position when it was opened.
     paid: f64,
+    /// The price at which the broker gets out, whenever that is.
+    stop_loss: Option<f64>,
 }
 
 impl Position {
@@ -249,6 +251,15 @@ impl Position {
     /// The gain at this price, as a part of the position when it was opened.
     fn gain(&self, price: f64) -> f64 {
         self.side.sign() * (price / self.entry_price - 1.0) - self.paid
+    }
+
+    /// The price at which the broker gets out in this candle, if it does. One that opens past the stop loss is already too late for it.
+    fn stopped_at(&self, bar: &Candle) -> Option<f64> {
+        let stop = self.stop_loss?;
+        match self.side {
+            Stance::Short => (bar.high >= stop).then_some(stop.max(bar.open)),
+            _ => (bar.low <= stop).then_some(stop.min(bar.open)),
+        }
     }
 
     /// What its units are worth at this price, long or short. Their number stays as it was bought.
@@ -265,6 +276,8 @@ struct Runner<'a> {
     wanted: Vec<(Stance, Option<Size>)>,
     /// Whether the position at each close has the default stop.
     by_default: Vec<bool>,
+    /// The stop at each close that the broker holds.
+    stop_losses: Vec<Option<f64>>,
     from: usize,
     /// The next candle.
     at: usize,
@@ -291,6 +304,7 @@ impl<'a> Runner<'a> {
             position: None,
             no_room: 0,
             by_default: Vec::new(),
+            stop_losses: Vec::new(),
             rates: None,
             too_small: Vec::new(),
         }
@@ -304,11 +318,11 @@ impl<'a> Runner<'a> {
 
     fn of(member: Member<'a>, timeframe: Timeframe, sizing: &Sizing) -> Self {
         let Member { instrument, series, plan, rates } = member;
-        let Decided { stances, stops, by_default } = plan.decide(series, timeframe, instrument.can_short(), sizing);
+        let Decided { stances, stops, stop_losses, by_default } = plan.decide(series, timeframe, instrument.can_short(), sizing);
         let sized = series.candles().iter().zip(stances).zip(stops);
         // Sized at the close that decides, as a signal is.
         let wanted = sized.map(|((candle, stance), stop)| (stance, sizing.size(stance, candle.close, stop))).collect();
-        Self { by_default, rates, ..Self::new(instrument, series.candles(), wanted, plan.warm_up()) }
+        Self { by_default, stop_losses, rates, ..Self::new(instrument, series.candles(), wanted, plan.warm_up()) }
     }
 
     fn times(&self) -> impl Iterator<Item = NaiveDateTime> {
@@ -328,7 +342,8 @@ impl<'a> Runner<'a> {
     /// price.
     fn on_the_way(&self, now: NaiveDateTime, part: f64) -> f64 {
         let Some((bar, p)) = self.opening(now).zip(self.position.as_ref()) else { return self.price };
-        let worst = if p.side == Stance::Short { bar.high } else { bar.low };
+        // A stop loss gets out before it is worse.
+        let worst = p.stopped_at(bar).unwrap_or(if p.side == Stance::Short { bar.high } else { bar.low });
         bar.open + part * (worst - bar.open)
     }
 
@@ -568,6 +583,7 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
                 size,
                 lots,
                 paid,
+                stop_loss: r.stop_losses.get(r.at - 1).copied().flatten(),
             });
         }
         if let Some(part) = closed_out_at(runners, now, settled, sizing) {
@@ -587,6 +603,17 @@ fn simulate(runners: &mut [Runner], timeframe: Timeframe, sizing: &Sizing, funds
             }
             settled = never_in_debt(runners, settled, sizing);
         }
+        for r in runners.iter_mut() {
+            let Some(bar) = r.opening(now) else { continue };
+            let Some(price) = r.position.as_ref().and_then(|p| p.stopped_at(bar)) else { continue };
+            r.pay_to_close(bar, price);
+            if let Some((trade, gain)) = r.close(bar.time, price, false) {
+                outcome.spreads.count(bar);
+                settled += gain;
+                outcome.trades.push(trade);
+            }
+        }
+        settled = never_in_debt(runners, settled, sizing);
         for r in runners.iter_mut() {
             let Some(bar) = r.opening(now) else { continue };
             r.price = bar.close;
@@ -933,6 +960,52 @@ mod tests {
         let lent = with(0.0, 10.0);
         assert_eq!((&lent.trades[0], lent.without_stop, lent.default_stops), (&r.trades[0], 0, 1));
         assert_eq!(with(10.0, 3.0), r);
+    }
+
+    #[test]
+    fn a_stop_loss_gets_out_at_its_price_in_the_middle_of_a_candle() {
+        use crate::code::Run;
+        let costs = Instrument { costs: Costs { cost_bps: 0.0, ..Costs::default() }, ..instrument(0.0, 0.0) };
+        // Decided at 100, and in at the next open. The code itself wants to stay in.
+        let of = |side: Stance, stop: f64, by_broker: bool, rest: &[(f64, f64, f64, f64)], sizing: &Sizing| {
+            let all = [&[(100.0, 100.0, 100.0, 100.0); 2], rest].concat();
+            let candle = |(i, &(o, h, l, c)): (usize, &(f64, f64, f64, f64))| Candle::new(day(i as i64), o, h, l, c).unwrap();
+            let s = Series::new(all.iter().enumerate().map(|(i, bar)| candle((i, bar)).with_spread(Some(1.0))).collect());
+            let mut ran = Run { stances: vec![side; all.len()], warm_up: 1, ..Run::default() };
+            (ran.stops, ran.stop_losses) = (vec![None; all.len()], vec![false; all.len()]);
+            (ran.stances[0], ran.stops[1], ran.stop_losses[1]) = (Stance::Flat, Some(stop), by_broker);
+            let rules = crate::rules::Rules::default();
+            run(&s, Plan::Ran(&rules, &ran), &costs, Timeframe::D1, 1, sizing, &Funds::default())
+        };
+        let plain = Sizing { stop_pct: 0.0, ..Sizing::default() };
+        let ends = |r: &Report| r.trades.iter().map(|t| (t.exit_price, t.open)).collect::<Vec<_>>();
+        // In and out in the same candle, at the stop and not at the low, and not in again when the price comes back.
+        let falls = [(100.0, 101.0, 80.0, 99.0), (99.0, 120.0, 99.0, 120.0)];
+        let long = of(Stance::Long, 90.0, true, &falls, &plain);
+        assert_eq!(ends(&long), [(90.0, false)]);
+        // 1% of the account at a stop 10% away, and the spread of 1 for buying. It never got as low as at 80.
+        assert!(close(long.trades[0].return_pct, -11.0) && close(long.stats.as_ref().unwrap().max_drawdown_pct, 1.1), "{long:?}");
+        assert_eq!(long.spreads.orders, 2);
+        // One that only the code watches stays in, and so does one that isn't reached.
+        assert_eq!(ends(&of(Stance::Long, 90.0, false, &falls, &plain)), [(120.0, true)]);
+        assert_eq!(ends(&of(Stance::Long, 79.0, true, &falls, &plain)), [(120.0, true)]);
+        // A candle that opens past it gets out at the open, which is worse.
+        let jumps = [(100.0, 100.0, 99.0, 99.0), (85.0, 95.0, 84.0, 95.0)];
+        assert_eq!(ends(&of(Stance::Long, 90.0, true, &jumps, &plain)), [(85.0, false)]);
+        // The same upwards, where buying back pays the spread.
+        let short = of(Stance::Short, 110.0, true, &[(100.0, 125.0, 100.0, 101.0)], &plain);
+        assert!(ends(&short) == [(110.0, false)] && close(short.trades[0].return_pct, -11.0), "{short:?}");
+        assert_eq!(
+            ends(&of(Stance::Short, 110.0, true, &[(100.0, 101.0, 99.0, 99.0), (115.0, 116.0, 90.0, 90.0)], &plain)),
+            [(115.0, false)]
+        );
+        // One on the wrong side of the price is no stop, and the default one counts.
+        let wrong = of(Stance::Long, 105.0, true, &[(100.0, 101.0, 97.0, 99.0)], &Sizing::default());
+        assert!(wrong.default_stops == 1 && wrong.trades[0].open, "{wrong:?}");
+        // With borrowed money it gets out before the broker has to close everything.
+        let borrowed = Sizing { risk_pct: 10.0, leverage: 5.0, most_pct: 3000.0, total_pct: 100.0, ..plain };
+        let tight = of(Stance::Long, 97.0, true, &[(100.0, 100.0, 60.0, 60.0)], &borrowed);
+        assert!(ends(&tight) == [(97.0, false)] && !tight.trades[0].by_broker, "{tight:?}");
     }
 
     #[test]

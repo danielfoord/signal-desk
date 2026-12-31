@@ -18,6 +18,8 @@ pub struct Run {
     pub stances: Vec<Stance>,
     /// The stop it named at each close.
     pub stops: Vec<Option<f64>>,
+    /// Whether the broker is to hold that stop. Empty where it never is.
+    pub stop_losses: Vec<bool>,
     /// What it looked at or plotted, on the scale of the price.
     pub lines: Vec<Line>,
     /// The candles needed before all it looked at was there.

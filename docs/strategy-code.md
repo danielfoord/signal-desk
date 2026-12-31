@@ -65,7 +65,9 @@ Other functions don't see `this`: hand them what they need. `return` leaves a fu
 
 `stop_at(price)` says where a new position is wrong: under the price for a long, over it for a short. Call it on the candle that returns `LONG` or `SHORT`. The app sizes the position by it, so that reaching the stop costs the part of the account chosen in Settings. Both sides need one: without it a position has no size, and a backtest has no figures.
 
-It doesn't close the position. The code still does that, as above, so keep both the same.
+It doesn't close the position. The code still does that at a close, as above, so keep both the same.
+
+`stop_loss_at(price)` does the same, and the broker holds the stop as well. A backtest then gets out at that price in the middle of a candle, or at the open if the candle opens past it, and stays out until the code wants something else. The code isn't told, so have it return `FLAT` after a candle that reached the stop. SignalDesk places no orders: give the broker the same stop loss with yours.
 
 ## Indicators
 
