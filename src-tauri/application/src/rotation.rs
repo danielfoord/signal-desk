@@ -198,8 +198,8 @@ impl Desk {
             }
             // All of it again: a split changes every price before it.
             match self.market.fetch(&Self::fund(symbol, rotation.cost_bps), Timeframe::D1, HISTORY) {
-                Ok(candles) => {
-                    let series = Series::new(candles).closed(Timeframe::D1, now);
+                Ok(fetched) => {
+                    let series = Series::new(fetched.candles).closed(Timeframe::D1, now);
                     if !rotation::is_current(&series, now) {
                         update.left.push(symbol.clone());
                     }

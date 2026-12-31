@@ -35,9 +35,9 @@ pub use webhook::HttpWebhook;
 use chrono::{NaiveDateTime, Utc};
 use signaldesk_application::{
     Desk, PortError,
-    ports::{Clock, Feed, MarketData, Secret, Secrets},
+    ports::{Clock, Feed, Fetched, MarketData, Secret, Secrets},
 };
-use signaldesk_domain::market::{Candle, Instrument, Timeframe};
+use signaldesk_domain::market::{Instrument, Timeframe};
 use std::path::{Path, PathBuf};
 
 pub struct SystemClock;
@@ -108,7 +108,7 @@ impl MarketData for NoMarket {
         only_the_window()
     }
 
-    fn fetch(&self, _: &Instrument, _: Timeframe, _: usize) -> Result<Vec<Candle>, PortError> {
+    fn fetch(&self, _: &Instrument, _: Timeframe, _: usize) -> Result<Fetched, PortError> {
         only_the_window()
     }
 

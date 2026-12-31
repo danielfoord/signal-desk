@@ -5,7 +5,7 @@ use crate::files::replace;
 use chrono::{DateTime, NaiveDateTime, NaiveTime, Utc};
 use signaldesk_application::{
     PortError,
-    ports::{Feed, Feeding, MarketData},
+    ports::{Feed, Feeding, Fetched, MarketData},
 };
 use signaldesk_domain::{
     market::{Candle, Instrument, Timeframe},
@@ -134,6 +134,90 @@ fn without_longer_ones(times: &[i32], timeframe: Timeframe) -> usize {
     last.map_or(0, |at| at + RUN)
 }
 
+/// How many of the first candles are of a history that a broker put together wrongly: up to the last day that shows it. What came before
+/// is left out with it, since less history is better than a wrong one.
+fn wrong_ones(rows: &[Row], timeframe: Timeframe, clock: Clock) -> usize {
+    let times: Vec<i32> = rows.iter().map(|(time, ..)| *time).collect();
+    let within_a_day = timeframe.duration().num_minutes() < i64::from(DAY);
+    [
+        without_longer_ones(&times, timeframe),
+        if within_a_day { after_whole_days(rows) } else { 0 },
+        if within_a_day { after_another_clock(&times, clock) } else { 0 },
+    ]
+    .into_iter()
+    .max()
+    .unwrap_or(0)
+}
+
+/// Some have the candle of the whole day among the shorter ones, at midnight. One that reaches as far as all others of its day together,
+/// and is longer than they are, may be real. Most of them in a month can't be.
+fn after_whole_days(rows: &[Row]) -> usize {
+    const RUN: usize = 20;
+    const MOST: usize = 15;
+    let reach =
+        |of: &[Row]| of.iter().fold((f64::MIN, f64::MAX), |(top, bottom), (_, [_, high, low, ..], _)| (top.max(*high), bottom.min(*low)));
+    // Where each day's candle of midnight is, and whether it is of the whole day.
+    let mut nights = Vec::new();
+    let mut at = 0;
+    for day in rows.chunk_by(|a, b| a.0.div_euclid(DAY) == b.0.div_euclid(DAY)) {
+        if let [night, others @ ..] = day
+            && night.0.rem_euclid(DAY) == 0
+            && others.len() >= 3
+        {
+            let ((top, bottom), (high, low)) = (reach(others), reach(&day[..1]));
+            let near = (top - bottom) * 0.1;
+            let others_length = others.iter().map(|(_, [_, high, low, ..], _)| high - low).sum::<f64>() / others.len() as f64;
+            nights.push((at, high >= top - near && low <= bottom + near && high - low > others_length * 1.5));
+        }
+        at += day.len();
+    }
+    let last = nights.windows(RUN).rfind(|run| run.iter().filter(|(_, whole)| *whole).count() >= MOST);
+    last.and_then(|run| run.iter().rfind(|(_, whole)| *whole)).map_or(0, |(at, _)| at + 1)
+}
+
+/// Some kept Europe's clock before they went by New York's. In the weeks when only one of the two has changed, trading then ends an hour
+/// earlier than in the weeks before and after, or begins an hour earlier where the candles of both clocks are mixed.
+fn after_another_clock(times: &[i32], clock: Clock) -> usize {
+    const AROUND: usize = 6;
+    if !matches!(clock, Clock::NewYork(_)) {
+        return 0;
+    }
+    struct Week {
+        /// Whether only one of the two has changed its clocks.
+        between: bool,
+        opens: i32,
+        closes: i32,
+        /// Where the next one starts.
+        end: usize,
+    }
+    let week_of = |time: i32| (time + 4 * DAY).div_euclid(7 * DAY);
+    let mut weeks: Vec<Week> = Vec::new();
+    for week in times.chunk_by(|a, b| week_of(*a) == week_of(*b)) {
+        let (first, last) = (week[0], week[week.len() - 1]);
+        // Both change on a Sunday, so any other day tells.
+        let utc = clock.utc(week_of(first) * 7 * DAY - DAY);
+        let end = weeks.last().map_or(0, |w| w.end) + week.len();
+        weeks.push(Week { between: london(utc) - new_york(utc) != 5 * 60, opens: first, closes: last, end });
+    }
+    // By the time of day, so that a holiday at the end of a week changes nothing.
+    let earlier = |time: i32, than: i32| (than - time + DAY / 2).rem_euclid(DAY) - DAY / 2;
+    // The time of most weeks on one side, if they have one.
+    let usual = |of: &mut dyn Iterator<Item = &Week>, time: fn(&Week) -> i32| {
+        let near: Vec<i32> = of.filter(|w| !w.between).take(AROUND).map(time).collect();
+        let alike = |t: &i32| near.iter().filter(|o| earlier(**o, *t).abs() <= 15).count();
+        near.iter().copied().max_by_key(alike).filter(|t| near.len() == AROUND && alike(t) * 2 > AROUND)
+    };
+    let is_early = |n: usize, time: fn(&Week) -> i32| {
+        // A market of another country has other hours in winter than in summer. This says nothing about those.
+        let (Some(before), Some(after)) = (usual(&mut weeks[..n].iter().rev(), time), usual(&mut weeks[n..].iter(), time)) else {
+            return false;
+        };
+        earlier(before, after).abs() <= 15 && (45..=75).contains(&earlier(time(&weeks[n]), after))
+    };
+    let wrong = |n: &usize| weeks[*n].between && (is_early(*n, |w| w.closes) || is_early(*n, |w| w.opens));
+    (0..weeks.len()).rfind(wrong).map_or(0, |n| weeks[n].end)
+}
+
 /// In minutes since 1970.
 fn minutes(text: &str) -> Option<i32> {
     i32::try_from(text.parse::<i64>().ok()?.div_euclid(60)).ok()
@@ -152,31 +236,63 @@ fn candle(line: &str) -> Option<Row> {
     Some((time, numbers, fields.next().and_then(|spread| spread.parse().ok())))
 }
 
-/// What the service answered, in UTC. `now` is in minutes since 1970.
-fn parse(answer: &str, timeframe: Timeframe, now: i32) -> Result<Vec<Candle>, PortError> {
-    let bad = |what: &str| problem(format!("its answer can't be read: {what}"));
-    let mut lines = answer.lines();
-    let head = lines.next().unwrap_or_default();
-    if let Some(why) = head.strip_prefix("error;") {
-        return Err(problem(why));
+/// What the service answered, by the broker's clock.
+struct Answer {
+    timeframe: Timeframe,
+    clock: Clock,
+    rows: Vec<Row>,
+    /// How many of the first ones are wrong.
+    wrong: usize,
+}
+
+impl Answer {
+    /// `now` is in minutes since 1970.
+    fn read(answer: &str, timeframe: Timeframe, now: i32) -> Result<Self, PortError> {
+        let bad = |what: &str| problem(format!("its answer can't be read: {what}"));
+        let mut lines = answer.lines();
+        let head = lines.next().unwrap_or_default();
+        if let Some(why) = head.strip_prefix("error;") {
+            return Err(problem(why));
+        }
+        let ahead = match head.split(';').collect::<Vec<_>>()[..] {
+            ["candles", VERSION, _, _, ahead] => ahead.parse::<i32>().map_err(|_| bad(head))?,
+            _ => return Err(bad(head)),
+        };
+        let weeks = lines.next().and_then(|line| line.strip_prefix("weeks")).ok_or_else(|| bad("it has no weeks"))?;
+        let clock = Clock::of(ahead, now, &weeks.split(';').filter_map(minutes).collect::<Vec<_>>());
+        let rows = lines.map(|line| candle(line).ok_or_else(|| bad(line))).collect::<Result<Vec<_>, _>>()?;
+        let wrong = wrong_ones(&rows, timeframe, clock);
+        Ok(Self { timeframe, clock, rows, wrong })
     }
-    let ahead = match head.split(';').collect::<Vec<_>>()[..] {
-        ["candles", VERSION, _, _, ahead] => ahead.parse::<i32>().map_err(|_| bad(head))?,
-        _ => return Err(bad(head)),
-    };
-    let weeks = lines.next().and_then(|line| line.strip_prefix("weeks")).ok_or_else(|| bad("it has no weeks"))?;
-    let clock = Clock::of(ahead, now, &weeks.split(';').filter_map(minutes).collect::<Vec<_>>());
-    let rows = lines.map(|line| candle(line).ok_or_else(|| bad(line))).collect::<Result<Vec<_>, _>>()?;
-    let from = without_longer_ones(&rows.iter().map(|(time, ..)| *time).collect::<Vec<_>>(), timeframe);
-    let candles = rows[from..].iter().filter_map(|&(time, [open, high, low, close, volume], spread)| {
-        // A day or a week goes by its date, which for a broker is that of its end in New York.
-        let whole_days = matches!(timeframe, Timeframe::D1 | Timeframe::W1);
-        let at = DateTime::from_timestamp(i64::from(if whole_days { time } else { clock.utc(time) }) * 60, 0)?.naive_utc();
-        let at = if whole_days { at.date().and_time(NaiveTime::MIN) } else { at };
-        // Old histories have a few with prices that can't be. A hole is better than those.
-        Candle::new(at, open, high, low, close).ok().map(|c| c.with_volume(volume).with_spread(spread))
-    });
-    Ok(candles.collect())
+
+    /// Candles of four hours open at the same times by either clock, so where these are wrong it takes the hours to tell since when they
+    /// are right.
+    fn right_since(mut self, hours: &Self) -> Self {
+        if hours.wrong > 0 {
+            let length = self.timeframe.duration().num_minutes() as i32;
+            let first = hours.rows.get(hours.wrong).map_or(i32::MAX, |(time, ..)| time.div_euclid(length) * length);
+            self.wrong = self.wrong.max(self.rows.partition_point(|(time, ..)| *time < first));
+        }
+        self
+    }
+
+    /// In UTC.
+    fn fetched(&self) -> Fetched {
+        let (wrong, right) = self.rows.split_at(self.wrong);
+        Fetched { candles: self.candles(right), wrong: self.candles(wrong) }
+    }
+
+    fn candles(&self, rows: &[Row]) -> Vec<Candle> {
+        let candle = |&(time, [open, high, low, close, volume], spread): &Row| {
+            // A day or a week goes by its date, which for a broker is that of its end in New York.
+            let whole_days = matches!(self.timeframe, Timeframe::D1 | Timeframe::W1);
+            let at = DateTime::from_timestamp(i64::from(if whole_days { time } else { self.clock.utc(time) }) * 60, 0)?.naive_utc();
+            let at = if whole_days { at.date().and_time(NaiveTime::MIN) } else { at };
+            // Old histories have a few with prices that can't be. A hole is better than those.
+            Candle::new(at, open, high, low, close).ok().map(|c| c.with_volume(volume).with_spread(spread))
+        };
+        rows.iter().filter_map(candle).collect()
+    }
 }
 
 fn problem(what: impl std::fmt::Display) -> PortError {
@@ -228,6 +344,20 @@ impl MetaTrader {
         Some(Running { home, current, server: server.into(), spreads: lines.any(|line| line == SPREADS) })
     }
 
+    fn ask(&self, instrument: &Instrument, timeframe: Timeframe, count: usize) -> Result<Answer, PortError> {
+        let Running { home, .. } = Self::running(&(self.places)()).ok_or_else(|| problem("it stopped"))?;
+        // No two questions have the same name, not even those of two programs.
+        let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let name = format!("{}-{since}-{:?}", process::id(), thread::current().id()).replace(['(', ')'], "");
+        let ask = home.join("ask").join(format!("{name}.txt"));
+        let answer = home.join("answer").join(format!("{name}.csv"));
+        replace(&ask, &format!("{};{};{count}", instrument.symbol, timeframe.duration().num_minutes()))?;
+        let said = self.wait(&home, &answer);
+        let _ = fs::remove_file(&ask);
+        let _ = fs::remove_file(&answer);
+        Answer::read(&said?, timeframe, now_in_minutes())
+    }
+
     fn wait(&self, home: &Path, answer: &Path) -> Result<String, PortError> {
         let asked = Instant::now();
         loop {
@@ -252,19 +382,13 @@ impl MarketData for MetaTrader {
         }
     }
 
-    fn fetch(&self, instrument: &Instrument, timeframe: Timeframe, count: usize) -> Result<Vec<Candle>, PortError> {
+    fn fetch(&self, instrument: &Instrument, timeframe: Timeframe, count: usize) -> Result<Fetched, PortError> {
         self.ready()?;
-        let Running { home, .. } = Self::running(&(self.places)()).ok_or_else(|| problem("it stopped"))?;
-        // No two questions have the same name, not even those of two programs.
-        let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let name = format!("{}-{since}-{:?}", process::id(), thread::current().id()).replace(['(', ')'], "");
-        let ask = home.join("ask").join(format!("{name}.txt"));
-        let answer = home.join("answer").join(format!("{name}.csv"));
-        replace(&ask, &format!("{};{};{count}", instrument.symbol, timeframe.duration().num_minutes()))?;
-        let said = self.wait(&home, &answer);
-        let _ = fs::remove_file(&ask);
-        let _ = fs::remove_file(&answer);
-        parse(&said?, timeframe, now_in_minutes())
+        let answer = self.ask(instrument, timeframe, count)?;
+        if timeframe == Timeframe::H4 && after_whole_days(&answer.rows) > 0 {
+            return Ok(answer.right_since(&self.ask(instrument, Timeframe::H1, count)?).fetched());
+        }
+        Ok(answer.fetched())
     }
 
     fn feed(&self) -> Result<Feed, PortError> {
@@ -380,6 +504,111 @@ mod tests {
         }
     }
 
+    /// What is read of an answer.
+    fn parse(answer: &str, timeframe: Timeframe, now: i32) -> Result<Vec<Candle>, PortError> {
+        Answer::read(answer, timeframe, now).map(|answer| answer.fetched().candles)
+    }
+
+    const LAST: i32 = 7 * 60;
+
+    /// Every candle of a market that trades from Sunday 18:00 to Friday 17:00 in New York with an hour's break a night, as gold does, by
+    /// a broker's clock. `clock` gives that from UTC.
+    fn trading(from: i32, to: i32, step: i32, clock: impl Fn(i32) -> i32) -> Vec<Row> {
+        let open = |utc: i32| {
+            let there = new_york(utc) + LAST;
+            (1..=5).contains(&weekday(there.div_euclid(DAY))) && there.rem_euclid(DAY) >= 60
+        };
+        // Up and down through the day, so that no hour is as long as its day.
+        let price = |utc: i32| 2000.0 + f64::from((utc.rem_euclid(DAY) - DAY / 2).abs()) / 60.0;
+        let candle = |utc| (clock(utc), [price(utc), price(utc) + 1.0, price(utc) - 1.0, price(utc), 7.0], None);
+        (from..to).step_by(step as usize).filter(|utc| open(*utc)).map(candle).collect()
+    }
+
+    fn new_yorks(utc: i32) -> i32 {
+        new_york(utc) + LAST
+    }
+
+    fn europes(utc: i32) -> i32 {
+        london(utc) + 2 * 60
+    }
+
+    /// With the candle of each day at its midnight, up to `until`.
+    fn with_whole_days(rows: Vec<Row>, until: i32) -> Vec<Row> {
+        let mut all = Vec::new();
+        for day in rows.chunk_by(|a, b| a.0.div_euclid(DAY) == b.0.div_euclid(DAY)) {
+            if day[0].0 < until {
+                all.push((day[0].0.div_euclid(DAY) * DAY, [2000.0, 2013.0, 1999.0, 2000.0, 0.0], None));
+            }
+            all.extend_from_slice(day);
+        }
+        all
+    }
+
+    const NEW_YORK: Clock = Clock::NewYork(LAST);
+
+    #[test]
+    fn a_history_is_left_out_up_to_the_last_whole_day_among_its_hours() {
+        for (timeframe, step) in [(Timeframe::M30, 30), (Timeframe::H1, 60)] {
+            let clean = trading(at(2025, 1, 1, 0), at(2025, 12, 1, 0), step, new_yorks);
+            assert_eq!(wrong_ones(&clean, timeframe, NEW_YORK), 0);
+            let mixed = with_whole_days(clean, at(2025, 9, 16, 0));
+            let wrong = wrong_ones(&mixed, timeframe, NEW_YORK);
+            assert_eq!(time(mixed[wrong].0), time(at(2025, 9, 15, 1)), "{timeframe:?}");
+        }
+    }
+
+    #[test]
+    fn a_history_is_left_out_up_to_the_last_weeks_by_another_clock() {
+        let (from, change, to) = (at(2024, 1, 1, 0), at(2025, 6, 1, 0), at(2026, 9, 1, 0));
+        let first_right = |rows: &[Row], clock| rows.get(wrong_ones(rows, Timeframe::H1, clock)).map(|(t, ..)| time(*t));
+        let clean = trading(from, to, 60, new_yorks);
+        assert_eq!(wrong_ones(&clean, Timeframe::H1, NEW_YORK), 0);
+        // In 2025 New York changed its clocks on 9 March and Europe on the 30th.
+        let changed = trading(from, to, 60, |utc| if utc < change { europes(utc) } else { new_yorks(utc) });
+        assert_eq!(first_right(&changed, NEW_YORK), Some(time(at(2025, 3, 31, 1))));
+        // A Good Friday in those weeks doesn't hide it.
+        let good_friday = at(2025, 3, 28, 0);
+        let holiday: Vec<_> = changed.iter().copied().filter(|(t, ..)| t.div_euclid(DAY) * DAY != good_friday).collect();
+        assert_eq!(first_right(&holiday, NEW_YORK), Some(time(at(2025, 3, 31, 1))));
+        // Both clocks at once.
+        let mut both = trading(from, to, 60, new_yorks);
+        both.extend(trading(from, change, 60, europes));
+        both.sort_by_key(|(t, ..)| *t);
+        both.dedup_by_key(|(t, ..)| *t);
+        assert_eq!(first_right(&both, NEW_YORK), Some(time(at(2025, 3, 31, 1))));
+        // For a broker that goes by Europe's clock to this day it is right.
+        assert_eq!(wrong_ones(&trading(from, to, 60, europes), Timeframe::H1, Clock::London(120)), 0);
+    }
+
+    #[test]
+    fn markets_with_hours_of_their_own_and_history_that_stops_between_the_changes_are_left_alone() {
+        let hours = |opens: i32, length: i32, zone: fn(i32) -> i32| {
+            let all = (at(2024, 1, 1, 0)..at(2026, 12, 1, 0)).step_by(60);
+            let open = move |utc: &i32| {
+                (1..=5).contains(&weekday(zone(*utc).div_euclid(DAY))) && (opens..opens + length).contains(&(zone(*utc).rem_euclid(DAY)))
+            };
+            all.filter(open).map(|utc| (new_yorks(utc), [10.0, 11.0, 9.0, 10.0, 7.0], None)).collect::<Vec<Row>>()
+        };
+        // Sydney's summer ends on the first Sunday of April and begins on that of October.
+        let sydney = |utc: i32| {
+            let day = utc.div_euclid(DAY);
+            let first_sunday = |month| (1..=7).map(|d| at(2025, month, d, 0) / DAY).find(|d| weekday(*d) == 0).unwrap();
+            utc + if (first_sunday(4)..first_sunday(10)).contains(&day) { 600 } else { 660 }
+        };
+        for (name, rows) in [
+            ("New York", hours(9 * 60, 7 * 60, new_york)),
+            ("Frankfurt", hours(7 * 60, 14 * 60, london)),
+            ("Tokyo", hours(9 * 60, 6 * 60, |utc| utc + 540)),
+            ("Sydney", hours(10 * 60, 6 * 60, sydney)),
+            ("round the clock", hours(0, DAY, |utc| utc)),
+        ] {
+            assert_eq!(wrong_ones(&rows, Timeframe::H1, NEW_YORK), 0, "{name}");
+        }
+        for now in (0..21 * 24).map(|hour| at(2026, 3, 9, 0) + hour * 60) {
+            assert_eq!(wrong_ones(&trading(at(2025, 1, 1, 0), now, 60, new_yorks), Timeframe::H1, NEW_YORK), 0, "{}", time(now));
+        }
+    }
+
     #[test]
     fn a_candle_has_its_spread_where_the_service_knows_it() {
         let row = |hour, end: &str| format!("{};4000;4001;3999;4000;7{end}\n", i64::from(at(2026, 1, 12, hour)) * 60);
@@ -466,30 +695,73 @@ mod tests {
         assert!(none.add().is_err() && none.ready().is_err());
     }
 
-    #[test]
-    fn it_asks_the_service_and_leaves_nothing_behind() {
-        let (shared, metatrader) = computer("fetch");
+    /// The service, for as many questions as there are answers. Gives back the questions.
+    fn serve(shared: &Path, mut answers: Vec<String>) -> thread::JoinHandle<Vec<String>> {
         for folder in ["ask", "answer"] {
             fs::create_dir_all(shared.join(folder)).unwrap();
         }
         fs::write(shared.join("alive.txt"), "1;Broker-Demo").unwrap();
-        let left = |folder: &str| inside(&shared.join(folder)).len();
-        let service = shared.clone();
-        let served = thread::spawn(move || {
-            loop {
+        let service = shared.to_owned();
+        thread::spawn(move || {
+            let mut questions = Vec::new();
+            while !answers.is_empty() {
                 if let Some(ask) = inside(&service.join("ask")).into_iter().find(|f| f.extension().is_some_and(|e| e == "txt")) {
-                    let question = fs::read_to_string(&ask).unwrap();
+                    questions.push(fs::read_to_string(&ask).unwrap());
                     let name = ask.file_stem().unwrap().to_str().unwrap().to_owned();
                     fs::remove_file(ask).unwrap();
-                    let rows = [(at(2026, 12, 29, 10), 3500.0), (at(2026, 12, 29, 11), 3501.0)];
-                    replace(&service.join("answer").join(name + ".csv"), &answer(120, &[], &rows)).unwrap();
-                    return question;
+                    replace(&service.join("answer").join(name + ".csv"), &answers.remove(0)).unwrap();
                 }
                 thread::sleep(Duration::from_millis(5));
             }
-        });
-        let candles = metatrader.fetch(&gold(), Timeframe::H1, 50_000).unwrap();
-        assert_eq!((candles.len(), served.join().unwrap().as_str()), (2, "XAU/USD;60;50000"));
+            questions
+        })
+    }
+
+    fn written(rows: &[Row]) -> String {
+        let mut text = String::from("candles;1;Broker-Demo;XAUUSD;120\nweeks\n");
+        for (time, [open, high, low, close, volume], _) in rows {
+            writeln!(text, "{};{open};{high};{low};{close};{volume}", i64::from(*time) * 60).unwrap();
+        }
+        text
+    }
+
+    #[test]
+    fn candles_of_four_hours_are_right_since_the_hours_are() {
+        let clock = |utc| if utc < at(2025, 6, 1, 0) { europes(utc) } else { new_yorks(utc) };
+        let hours = with_whole_days(trading(at(2024, 1, 1, 0), at(2025, 12, 1, 0), 60, clock), at(2025, 2, 1, 0));
+        let mut fours: Vec<Row> = Vec::new();
+        for (time, [open, high, low, close, volume], _) in &hours {
+            let opens = time.div_euclid(240) * 240;
+            match fours.last_mut().filter(|(t, ..)| *t == opens) {
+                Some((_, of, _)) => *of = [of[0], of[1].max(*high), of[2].min(*low), *close, of[4] + volume],
+                None => fours.push((opens, [*open, *high, *low, *close, *volume], None)),
+            }
+        }
+        // Alone they show the whole days, but not the clock.
+        assert_eq!(time(fours[wrong_ones(&fours, Timeframe::H4, NEW_YORK)].0), time(at(2025, 1, 31, 4)));
+        let (shared, metatrader) = computer("four-hours");
+        let served = serve(&shared, vec![written(&fours), written(&hours)]);
+        let fetched = metatrader.fetch(&gold(), Timeframe::H4, 50_000).unwrap();
+        assert_eq!(served.join().unwrap(), ["XAU/USD;240;50000", "XAU/USD;60;50000"]);
+        // Midnight of 31 March by the broker's clock.
+        assert_eq!(fetched.candles[0].time, time(at(2025, 3, 30, 21)));
+        assert_eq!(fetched.candles.len() + fetched.wrong.len(), fours.len());
+        assert!(fetched.wrong.last().unwrap().time < fetched.candles[0].time);
+        // Where they are right nothing more is asked for.
+        let right: Vec<Row> = fours.into_iter().filter(|(t, ..)| *t >= at(2025, 6, 2, 0)).collect();
+        let served = serve(&shared, vec![written(&right)]);
+        assert_eq!(metatrader.fetch(&gold(), Timeframe::H4, 50_000).unwrap().candles.len(), right.len());
+        assert_eq!(served.join().unwrap(), ["XAU/USD;240;50000"]);
+    }
+
+    #[test]
+    fn it_asks_the_service_and_leaves_nothing_behind() {
+        let (shared, metatrader) = computer("fetch");
+        let left = |folder: &str| inside(&shared.join(folder)).len();
+        let rows = [(at(2026, 12, 29, 10), 3500.0), (at(2026, 12, 29, 11), 3501.0)];
+        let served = serve(&shared, vec![answer(120, &[], &rows)]);
+        let candles = metatrader.fetch(&gold(), Timeframe::H1, 50_000).unwrap().candles;
+        assert_eq!((candles.len(), served.join().unwrap()), (2, vec!["XAU/USD;60;50000".to_owned()]));
         assert_eq!((left("ask"), left("answer")), (0, 0));
         // Nobody answers now.
         assert!(metatrader.fetch(&gold(), Timeframe::H1, 10).unwrap_err().0.contains("no answer in 1 seconds"));

@@ -48,6 +48,8 @@ struct State {
     feeding: Feeding,
     /// The spread of the candles that are fetched, where MetaTrader gives it.
     spread: Option<f64>,
+    /// How many of the first candles that are fetched are of a wrong history.
+    wrong: usize,
     later: TimeDelta,
     fail_fetch: Option<String>,
     fail_webhook: bool,
@@ -87,6 +89,7 @@ impl Default for State {
             closed: false,
             feeding: Feeding::Missing,
             spread: None,
+            wrong: 0,
             later: TimeDelta::zero(),
             fail_fetch: None,
             fail_webhook: false,
@@ -269,6 +272,10 @@ impl World {
         let mut state = self.0.lock().unwrap();
         (state.feeding, state.spread) = (Feeding::On, Some(spread));
     }
+    /// The broker turns out to have a wrong history up to there.
+    pub fn wrong(&self, count: usize) {
+        self.0.lock().unwrap().wrong = count;
+    }
     pub fn fail_webhook(&self) {
         self.0.lock().unwrap().fail_webhook = true;
     }
@@ -284,16 +291,16 @@ impl SettingsStore for World {
     }
 }
 
-fn join(stored: &mut Series, newer: Series) {
-    *stored = newer.with_older(std::mem::take(stored));
+fn join(stored: &mut Series, newer: Series, wrong: &Series) {
+    *stored = newer.with_older(std::mem::take(stored).without_wrong(wrong));
 }
 
 impl CandleStore for World {
     fn load(&self, symbol: &Symbol, timeframe: Timeframe) -> Result<Series, PortError> {
         Ok(self.0.lock().unwrap().candles.get(&(symbol.clone(), timeframe)).cloned().unwrap_or_default())
     }
-    fn add(&self, symbol: &Symbol, timeframe: Timeframe, series: Series) -> Result<(), PortError> {
-        join(self.0.lock().unwrap().candles.entry((symbol.clone(), timeframe)).or_default(), series);
+    fn replace(&self, symbol: &Symbol, timeframe: Timeframe, series: Series, wrong: &Series) -> Result<(), PortError> {
+        join(self.0.lock().unwrap().candles.entry((symbol.clone(), timeframe)).or_default(), series, wrong);
         Ok(())
     }
 }
@@ -348,7 +355,7 @@ impl MarketData for World {
         self.0.lock().unwrap().feeding = Feeding::Off;
         Ok(())
     }
-    fn fetch(&self, instrument: &Instrument, _: Timeframe, count: usize) -> Result<Vec<Candle>, PortError> {
+    fn fetch(&self, instrument: &Instrument, _: Timeframe, count: usize) -> Result<Fetched, PortError> {
         self.ready()?;
         if self.0.lock().unwrap().fail_fetch.as_deref() == Some(instrument.symbol.as_str()) {
             return Err(PortError("no such symbol".into()));
@@ -358,10 +365,12 @@ impl MarketData for World {
             state.downloads = state.downloads.checked_sub(1).ok_or(PortError("it stopped".into()))?;
         }
         if count == 5000 {
-            return Ok(fund(&instrument.symbol, self.now()));
+            return Ok(Fetched { candles: fund(&instrument.symbol, self.now()), ..Fetched::default() });
         }
-        let spread = self.0.lock().unwrap().spread;
-        Ok(turning().candles().iter().map(|c| c.with_spread(spread)).collect())
+        let state = self.0.lock().unwrap();
+        let mut candles: Vec<Candle> = turning().candles().iter().map(|c| c.with_spread(state.spread)).collect();
+        let right = candles.split_off(state.wrong);
+        Ok(Fetched { candles: right, wrong: candles })
     }
 }
 
@@ -518,7 +527,7 @@ impl CandleStore for Funds {
     fn load(&self, symbol: &Symbol, _: Timeframe) -> Result<Series, PortError> {
         Ok(self.0.0.lock().unwrap().rotation_candles.get(symbol).cloned().unwrap_or_default())
     }
-    fn add(&self, symbol: &Symbol, _: Timeframe, series: Series) -> Result<(), PortError> {
+    fn replace(&self, symbol: &Symbol, _: Timeframe, series: Series, _: &Series) -> Result<(), PortError> {
         let stored = &mut self.0.0.lock().unwrap().rotation_candles;
         let all = series.with_older(stored.remove(symbol).unwrap_or_default());
         stored.insert(symbol.clone(), all);
@@ -533,8 +542,8 @@ impl CandleStore for Rates {
     fn load(&self, symbol: &Symbol, _: Timeframe) -> Result<Series, PortError> {
         Ok(self.0.0.lock().unwrap().rates.get(symbol).cloned().unwrap_or_default())
     }
-    fn add(&self, symbol: &Symbol, _: Timeframe, series: Series) -> Result<(), PortError> {
-        join(self.0.0.lock().unwrap().rates.entry(symbol.clone()).or_default(), series);
+    fn replace(&self, symbol: &Symbol, _: Timeframe, series: Series, wrong: &Series) -> Result<(), PortError> {
+        join(self.0.0.lock().unwrap().rates.entry(symbol.clone()).or_default(), series, wrong);
         Ok(())
     }
 }

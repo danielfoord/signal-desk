@@ -296,6 +296,18 @@ impl Series {
         Self::new(all)
     }
 
+    /// Without what is from before the end of a history that is `wrong`, if that is where it came from. Then what another source left in
+    /// between is of no use either. A right history from another source stays.
+    pub fn without_wrong(self, wrong: &Self) -> Self {
+        let Some(last) = wrong.0.last().map(|c| c.time) else { return self };
+        let same = |c: &&Candle| wrong.at(c.time).is_some_and(|w| (w.open, w.high, w.low, w.close) == (c.open, c.high, c.low, c.close));
+        let before = &self.0[..self.0.partition_point(|c| c.time <= last)];
+        if before.iter().filter(same).count() * 2 <= before.len() {
+            return self;
+        }
+        Self(self.0[before.len()..].to_vec())
+    }
+
     fn at(&self, time: NaiveDateTime) -> Option<&Candle> {
         self.0.binary_search_by_key(&time, |c| c.time).ok().map(|at| &self.0[at])
     }
@@ -434,6 +446,21 @@ mod tests {
         wrong[60].close *= 0.5;
         wrong[60].low *= 0.5;
         assert_eq!(part(60, 100).with_older(Series::new(wrong)), all);
+    }
+
+    #[test]
+    fn a_wrong_history_goes_with_what_is_between_it_and_one_of_another_source_stays() {
+        let all = wave(100);
+        let part = |from: usize, to: usize| Series::new(all.candles()[from..to].to_vec());
+        assert_eq!(all.clone().without_wrong(&part(0, 60)), part(60, 100));
+        // Another source left some that the wrong one lacks.
+        let holed = part(0, 60).candles().iter().copied().enumerate().filter(|(i, _)| i % 3 > 0).map(|(_, c)| c).collect();
+        assert_eq!(all.clone().without_wrong(&Series::new(holed)), part(60, 100));
+        // At the same times, but with other prices.
+        let other = part(0, 60).candles().iter().map(|c| c.times(1.001)).collect();
+        assert_eq!(all.clone().without_wrong(&Series::new(other)), all);
+        assert_eq!(all.clone().without_wrong(&Series::default()), all);
+        assert_eq!(part(60, 100).without_wrong(&part(0, 60)), part(60, 100));
     }
 
     #[test]
