@@ -49,6 +49,8 @@ struct View {
     plots: RefCell<Vec<Line>>,
     /// The stop named at this candle.
     stop: Cell<Option<f64>>,
+    /// Whether the broker is to hold it.
+    stop_loss: Cell<bool>,
     furthest: Cell<usize>,
 }
 
@@ -109,7 +111,7 @@ fn taken(name: &str) -> String {
 }
 
 /// Names that mean something already, and can't be given to a variable.
-const TAKEN: [&str; 23] = [
+const TAKEN: [&str; 24] = [
     "open",
     "high",
     "low",
@@ -133,6 +135,7 @@ const TAKEN: [&str; 23] = [
     "candle",
     "plot",
     "stop_at",
+    "stop_loss_at",
 ];
 
 /// The same value, free to be changed. The engine marks what comes from `View::variable` as constant, and the mark would go
@@ -280,10 +283,16 @@ fn furnish(engine: &mut Engine, view: &Rc<View>) {
         engine.register_fn(name, move |call: NativeCallContext, n: i64, w: i64, ago: i64| look(&v, &call, n, w as f64, ago));
     }
 
-    let v = view.clone();
-    engine.register_fn("stop_at", move |price: f64| v.stop.set((price.is_finite() && price > 0.0).then_some(price)));
-    let v = view.clone();
-    engine.register_fn("stop_at", move |price: i64| v.stop.set((price > 0).then_some(price as f64)));
+    for (name, by_broker) in [("stop_at", false), ("stop_loss_at", true)] {
+        let set = move |v: &View, price: f64| {
+            v.stop.set((price.is_finite() && price > 0.0).then_some(price));
+            v.stop_loss.set(by_broker);
+        };
+        let v = view.clone();
+        engine.register_fn(name, move |price: f64| set(&v, price));
+        let v = view.clone();
+        engine.register_fn(name, move |price: i64| set(&v, price as f64));
+    }
     let v = view.clone();
     engine.register_fn("plot", move |call: NativeCallContext, name: ImmutableString, value: f64| {
         let mut plots = v.plots.borrow_mut();
@@ -385,6 +394,7 @@ impl Scripts for Rhai {
             known: RefCell::default(),
             plots: RefCell::default(),
             stop: Cell::new(None),
+            stop_loss: Cell::new(false),
             furthest: Cell::new(0),
         });
         furnish(&mut engine, &view);
@@ -412,6 +422,7 @@ impl Scripts for Rhai {
         for i in 0..series.len() {
             view.at.set(i);
             view.stop.set(None);
+            view.stop_loss.set(false);
             if started.elapsed() > LONGEST {
                 return Err(Fault { line: 0, column: 0, message: "the code takes too long".into() });
             }
@@ -435,6 +446,7 @@ impl Scripts for Rhai {
             }
             view.position.set(held);
             run.stops.push(view.stop.get());
+            run.stop_losses.push(view.stop_loss.get());
             run.stances.push(match held {
                 1 => Stance::Long,
                 0 => Stance::Flat,
@@ -649,6 +661,15 @@ mod tests {
         let code = "fn candle() { if bar_index == 3 { stop_at(close - 1.0); } if bar_index == 4 { stop_at(90); } if bar_index == 5 { stop_at(sma(50)); } LONG }";
         let stops = run(code).unwrap().stops;
         assert!(stops[2].is_none() && stops[3].is_some() && stops[4] == Some(90.0) && stops[5].is_none());
+    }
+
+    #[test]
+    fn the_code_says_which_stops_the_broker_holds() {
+        let code = "fn candle() { if bar_index == 3 { stop_loss_at(close - 1.0); } if bar_index == 4 { stop_loss_at(90); } if bar_index == 5 { stop_at(90); } LONG }";
+        let ran = run(code).unwrap();
+        assert!(ran.stops[3].is_some() && ran.stops[4] == Some(90.0) && ran.stops[5] == Some(90.0));
+        assert_eq!(ran.stop_losses[2..7], [false, true, true, false, false]);
+        assert!(wrong("fn candle() { let stop_loss_at = 1; FLAT }").1.contains("already means something"));
     }
 
     #[test]

@@ -72,7 +72,8 @@ fixed script that your code is put in, at {DECISION}. Give only what goes there.
 - Set the position to hold with `target := LONG`, `FLAT` or `SHORT`. It starts as FLAT on every candle. Never place orders or alerts, \
 never use request.*, and never declare or set anything else that the fixed script declares: it handles orders, fills and shorts that aren't allowed.\n\
 - stop_at(price) becomes `stop := price`, on the candle that opens the position. `stop` is declared, and is missing on every candle until set. \
-If the code never calls stop_at, never set it and never invent one: say in notes which positions get the default stop, which the fixed part sees to.\n\
+stop_loss_at(price) becomes the same: say in notes that TradingView then gets out after a close, and SignalDesk at that price in the middle of a candle. \
+If the code never calls either, never set it and never invent one: say in notes which positions get the default stop, which the fixed part sees to.\n\
 - position, entry, entry_close, bars_held and can_short are there and mean the same.\n\
 - Use sd_ema and sd_rsi, not ta.ema and ta.rsi. sma(n) is ta.sma(close, n). highest_high(n) is ta.highest(high, n)[1] and lowest_low(n) is \
 ta.lowest(low, n)[1], as they leave this candle out. bollinger_upper(n, w) is ta.sma(close, n) + w * ta.stdev(close, n). Write the others, \
