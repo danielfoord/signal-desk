@@ -26,6 +26,32 @@ pub struct WatchRow {
     pub vetoed: bool,
 }
 
+/// Prices as they move. Only for the eye: no strategy sees a candle before it has closed.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LiveView {
+    /// Of the watchlist.
+    pub prices: Vec<LivePrice>,
+    pub chart: Option<LiveChart>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LivePrice {
+    pub symbol: String,
+    pub price: f64,
+    /// Since the close of the candle before.
+    pub change_pct: Option<f64>,
+}
+
+/// What a chart shows after its closed candles.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LiveChart {
+    /// Those that haven't closed, oldest first. Around midnight a broker's next day has begun before this one is over in UTC.
+    pub candles: Vec<Candle>,
+    /// When the last closed one opened. A chart that lacks it has to catch up.
+    pub closed: Option<NaiveDateTime>,
+    pub change_pct: Option<f64>,
+}
+
 /// Where the rule changed its mind.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Mark {

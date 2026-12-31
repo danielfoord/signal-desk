@@ -3,8 +3,8 @@
 use crate::App;
 use chrono::{NaiveDateTime, Utc};
 use signaldesk_application::{
-    Agenda, AppError, BacktestView, ChartView, ChatAnswer, ChatTurn, Desk, Group, RotationUpdate, RotationView, RunReport, ScorecardView,
-    Terms, Tested, TogetherView, WatchRow,
+    Agenda, AppError, BacktestView, ChartView, ChatAnswer, ChatTurn, Desk, Group, LiveView, RotationUpdate, RotationView, RunReport,
+    ScorecardView, Terms, Tested, TogetherView, WatchRow,
     ports::{Connection, Draft, Exported, Feed, Secret, SignInStep, ToShow},
 };
 use signaldesk_domain::{
@@ -160,6 +160,27 @@ pub async fn watchlist(state: State<'_, App>) -> Result<Vec<WatchRow>, Failure> 
 pub async fn chart(state: State<'_, App>, symbol: String, timeframe: Timeframe) -> Result<ChartView, Failure> {
     let symbol = self::symbol(&symbol)?;
     work(&state, move |d| d.chart(&symbol, timeframe)).await
+}
+
+/// Prices as they move, which the page asks for many times a second while it shows them.
+#[tauri::command]
+pub async fn live(state: State<'_, App>, symbol: String, timeframe: Timeframe) -> Result<Option<LiveView>, Failure> {
+    let symbol = self::symbol(&symbol)?;
+    work(&state, move |d| d.live(&symbol, timeframe)).await
+}
+
+/// The chart with the candles that closed since the last stored one.
+#[tauri::command]
+pub async fn catch_up(state: State<'_, App>, symbol: String, timeframe: Timeframe) -> Result<ChartView, Failure> {
+    let symbol = self::symbol(&symbol)?;
+    let one = state.analysing.clone();
+    work(&state, move |d| {
+        // An analysis stores candles too.
+        let _one = one.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        d.catch_up(&symbol, timeframe)?;
+        d.chart(&symbol, timeframe)
+    })
+    .await
 }
 
 /// Without `rules` it tests the built-in rule.

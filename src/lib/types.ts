@@ -519,6 +519,24 @@ export interface Feed {
   server: string | null;
   /** Whether they come with their spreads. An older service in MetaTrader has none. */
   spreads: boolean;
+  /** Whether prices come as they move. An older service gives none of those either. */
+  live: boolean;
+}
+
+/** Prices as they move. No strategy sees them. */
+export interface Live {
+  /** Of the watchlist. */
+  prices: { symbol: string; price: number; change_pct: number | null }[];
+  chart: LiveChart | null;
+}
+
+/** What a chart shows after its closed candles. */
+export interface LiveChart {
+  /** Those that haven't closed, oldest first. */
+  candles: Candle[];
+  /** When the last closed one opened. A chart that lacks it has to catch up. */
+  closed: string | null;
+  change_pct: number | null;
 }
 
 /** How far a sign-in is. The tool is only downloaded the first time; the number is in percent, if the size is known. */

@@ -8,9 +8,16 @@
 // or, where that can't be done:
 //   error;<why>
 // Times are in seconds since 1970. A spread is in the price's currency, as it was when the candle opened, and empty if that isn't known.
-// While it runs, alive.txt is written again every few seconds: <this version>;<server>, and what it gives besides on the next line.
+// While it runs, alive.txt is written again every few seconds: <this version>;<server>, and what it gives besides on the next lines.
+//
+// Prices as they move go into live.csv while SignalDesk shows them. It says which in watch.txt, a line of "<symbol>;<minutes of a candle>"
+// for each, and leaves that again every second. live.csv begins as an answer does, and has the last three candles of each, the newest of
+// which is still forming while the market is open:
+//   live;<this version>;<server>;;<minutes that the server's clock is ahead of UTC now>
+//   weeks;...
+//   <symbol>;<minutes of a candle>;<time by the server's clock>;<open>;<high>;<low>;<close>;<volume>
 #property service
-#property version "1.1"
+#property version "1.2"
 #property description "Gives SignalDesk the candles of this terminal. It places no orders."
 
 #define VERSION 1
@@ -59,6 +66,17 @@ string symbol_for(const string wanted)
    return best;
   }
 
+/// Waits, while live prices go on.
+void rest(const int milliseconds)
+  {
+   const ulong since = GetTickCount64();
+   while(!IsStopped() && GetTickCount64() - since < (ulong)milliseconds)
+     {
+      live();
+      Sleep(50);
+     }
+  }
+
 /// All candles there are, up to `count`. What the terminal hasn't got yet comes from the broker, a part at a time. After `seconds` it
 /// gives what it has by then: SignalDesk keeps that and gets the rest the next time.
 int load(const string symbol, const ENUM_TIMEFRAMES period, const int count, const int seconds, MqlRates &rates[])
@@ -76,7 +94,7 @@ int load(const string symbol, const ENUM_TIMEFRAMES period, const int count, con
       had = got;
       if(same >= 3 && SeriesInfoInteger(symbol, period, SERIES_SYNCHRONIZED))
          return got;
-      Sleep(250);
+      rest(250);
      }
    return had;
   }
@@ -174,7 +192,7 @@ datetime first_minute(const string symbol, const datetime wanted, const int seco
       had = bars;
       if(same >= 3 && SeriesInfoInteger(symbol, PERIOD_M1, SERIES_SYNCHRONIZED))
          break;
-      Sleep(250);
+      rest(250);
      }
    return had > 0 && CopyTime(symbol, PERIOD_M1, had - 1, 1, times) == 1 ? times[0] : 0;
   }
@@ -192,7 +210,7 @@ double added(const string symbol)
          const int last = ArraySize(stored) - 1;
          return MathMax(0.0, (quote.ask - quote.bid) - (stored[last].ask - stored[last].bid));
         }
-      Sleep(100);
+      rest(100);
      }
    return -1.0;
   }
@@ -228,6 +246,7 @@ void spreads(const string symbol, const ENUM_TIMEFRAMES period, const MqlRates &
    // A month at a time: all minutes of ten years at once would take hundreds of megabytes.
    for(int last = got - 1; last >= 0 && !IsStopped();)
      {
+      live();
       if(found[last] > 0.0)
         {
          last--;
@@ -259,9 +278,12 @@ void spreads(const string symbol, const ENUM_TIMEFRAMES period, const MqlRates &
         }
       last = from - 1;
      }
+   // Those from before the first of these stay: only the latest candles may have been asked for.
    int kept = 0;
-   ArrayResize(kept_spreads[own].times, got);
-   ArrayResize(kept_spreads[own].spreads, got);
+   while(kept < before && kept_spreads[own].times[kept] < rates[0].time)
+      kept++;
+   ArrayResize(kept_spreads[own].times, kept + got);
+   ArrayResize(kept_spreads[own].spreads, kept + got);
    for(int i = 0; i < got; i++)
       if(found[i] > 0.0)
         {
@@ -270,6 +292,25 @@ void spreads(const string symbol, const ENUM_TIMEFRAMES period, const MqlRates &
         }
    ArrayResize(kept_spreads[own].times, kept);
    ArrayResize(kept_spreads[own].spreads, kept);
+  }
+
+/// Whether to go by traded volume: where the broker gives it, else by the number of price changes, as the exported indicators do.
+/// Some give it for a few candles in thousands. It would be 0 for all others.
+bool traded(const MqlRates &rates[], const int got)
+  {
+   int with = 0;
+   for(int i = 0; i < got; i++)
+      if(rates[i].real_volume > 0)
+         with++;
+   return with * 2 > got;
+  }
+
+/// A candle as SignalDesk reads it, without its spread.
+string line(const MqlRates &rate, const int digits, const bool by_trades)
+  {
+   return IntegerToString((long)rate.time) + ";" + DoubleToString(rate.open, digits) + ";" + DoubleToString(rate.high, digits) + ";"
+          + DoubleToString(rate.low, digits) + ";" + DoubleToString(rate.close, digits) + ";"
+          + IntegerToString(by_trades ? rate.real_volume : rate.tick_volume);
   }
 
 /// Writes the candles. Gives what went wrong, if anything did: then nothing was written.
@@ -294,10 +335,7 @@ string answer(const string question, const int file)
    const int got = load(symbol, period, count, 60, rates);
    if(got < 1)
       return "error;it got no candles of " + symbol + " (error " + IntegerToString(GetLastError()) + ")";
-   // Traded volume where the broker gives it, else the number of price changes, as the exported indicators do.
-   bool traded = false;
-   for(int i = 0; i < got && !traded; i++)
-      traded = rates[i].real_volume > 0;
+   const bool by_trades = traded(rates, got);
    const int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
    double spread[];
    spreads(symbol, period, rates, got, spread);
@@ -306,11 +344,105 @@ string answer(const string question, const int file)
    FileWriteString(file, weeks() + "\n");
    // A line at a time: putting one text of them all together takes most of a minute.
    for(int i = 0; i < got; i++)
-      FileWriteString(file, IntegerToString((long)rates[i].time) + ";" + DoubleToString(rates[i].open, digits) + ";" + DoubleToString(rates[i].high, digits) + ";"
-                      + DoubleToString(rates[i].low, digits) + ";" + DoubleToString(rates[i].close, digits) + ";"
-                      + IntegerToString(traded ? rates[i].real_volume : rates[i].tick_volume) + ";"
-                      + (spread[i] > 0.0 && more >= 0.0 ? DoubleToString(spread[i] + more, digits) : "") + "\n");
+      FileWriteString(file, line(rates[i], digits, by_trades) + ";" + (spread[i] > 0.0 && more >= 0.0 ? DoubleToString(spread[i] + more, digits) : "") + "\n");
    return "";
+  }
+
+/// What SignalDesk shows now: the symbol, what this broker calls it, and the length of a candle.
+struct Watched
+  {
+   string            asked;
+   string            symbol;
+   ENUM_TIMEFRAMES   period;
+  };
+Watched watched[];
+
+/// Takes what SignalDesk left. Gives whether it still shows prices: it leaves that again every second.
+bool watching()
+  {
+   static string known = "";
+   static ulong since = 0;
+   const string file = HOME + "watch.txt";
+   if(FileIsExist(file, FILE_COMMON))
+     {
+      const int handle = FileOpen(file, FILE_READ | FILE_SHARE_READ | TEXT, 0, CP_UTF8);
+      string text = "";
+      while(handle != INVALID_HANDLE && !FileIsEnding(handle))
+         text += FileReadString(handle) + "\n";
+      if(handle != INVALID_HANDLE)
+         FileClose(handle);
+      FileDelete(file, FILE_COMMON);
+      if(text != "")
+         since = GetTickCount64();
+      if(text != "" && text != known)
+        {
+         known = text;
+         ArrayResize(watched, 0);
+         string lines[];
+         for(int i = 0, all = StringSplit(text, '\n', lines); i < all; i++)
+           {
+            string parts[];
+            if(StringSplit(lines[i], ';', parts) != 2)
+               continue;
+            Watched one;
+            one.asked = lines[i];
+            one.symbol = symbol_for(parts[0]);
+            one.period = period_of((int)StringToInteger(parts[1]));
+            if(one.symbol == "" || one.period == PERIOD_CURRENT || !SymbolSelect(one.symbol, true))
+               continue;
+            const int size = ArraySize(watched);
+            ArrayResize(watched, size + 1);
+            watched[size] = one;
+           }
+        }
+     }
+   return since > 0 && GetTickCount64() - since < 5000;
+  }
+
+/// Writes the prices that SignalDesk shows, if any moved, and else once a second to say that they still come.
+void live()
+  {
+   static bool busy = false;
+   static ulong looked = 0;
+   static ulong written = 0;
+   static ulong told = 0;
+   static string clock = "";
+   static string last = "";
+   // It comes by here again while it waits for candles.
+   if(busy || GetTickCount64() - looked < 100)
+      return;
+   busy = true;
+   looked = GetTickCount64();
+   if(watching() && TerminalInfoInteger(TERMINAL_CONNECTED))
+     {
+      if(clock == "" || looked - told > 60000)
+        {
+         clock = weeks();
+         told = GetTickCount64();
+        }
+      string text = "live;" + IntegerToString(VERSION) + ";" + AccountInfoString(ACCOUNT_SERVER) + ";;" + IntegerToString(ahead()) + "\n" + clock + "\n";
+      for(int i = 0; i < ArraySize(watched); i++)
+        {
+         MqlRates latest[];
+         ArraySetAsSeries(latest, false);
+         const int got = CopyRates(watched[i].symbol, watched[i].period, 0, 3, latest);
+         const int digits = (int)SymbolInfoInteger(watched[i].symbol, SYMBOL_DIGITS);
+         for(int k = 0; k < got; k++)
+            text += watched[i].asked + ";" + line(latest[k], digits, traded(latest, got)) + "\n";
+        }
+      if(text != last || GetTickCount64() - written > 1000)
+        {
+         const int handle = begin(HOME + "live.csv");
+         if(handle != INVALID_HANDLE)
+            FileWriteString(handle, text);
+         if(handle != INVALID_HANDLE && finish(HOME + "live.csv", handle))
+           {
+            last = text;
+            written = GetTickCount64();
+           }
+        }
+     }
+   busy = false;
   }
 
 bool alive()
@@ -319,7 +451,7 @@ bool alive()
    const int handle = begin(file);
    if(handle == INVALID_HANDLE)
       return false;
-   FileWriteString(handle, IntegerToString(VERSION) + ";" + AccountInfoString(ACCOUNT_SERVER) + "\nspreads");
+   FileWriteString(handle, IntegerToString(VERSION) + ";" + AccountInfoString(ACCOUNT_SERVER) + "\nspreads\nlive");
    return finish(file, handle);
   }
 
@@ -365,8 +497,9 @@ void OnStart()
          last = 0;
          continue;
         }
-      Sleep(100);
+      rest(100);
      }
    FileDelete(HOME + "alive.txt", FILE_COMMON);
+   FileDelete(HOME + "live.csv", FILE_COMMON);
    FileClose(lock);
   }

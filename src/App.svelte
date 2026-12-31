@@ -43,6 +43,15 @@
     void desk.start();
     void desk.lookForMetatrader();
     const looking = setInterval(() => void desk.lookForMetatrader(), 3000);
+    // One question after the other, however long an answer takes.
+    let open = true;
+    const look = async () => {
+      while (open) {
+        const wait = await desk.lookAtPrices();
+        await new Promise((later) => setTimeout(later, wait));
+      }
+    };
+    void look();
     const stops = [
       api.onRunFinished((problems) => void desk.runFinished(problems)),
       api.onSettingsChanged(() => void desk.changedOutside()),
@@ -50,6 +59,7 @@
     ];
     return () => {
       clearInterval(looking);
+      open = false;
       stops.forEach((stop) => void stop.then((s) => s()));
     };
   });

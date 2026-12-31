@@ -1,11 +1,13 @@
 <script lang="ts">
-  import { percent, price } from "../lib/format";
+  import { percent, price, volume } from "../lib/format";
   import { lineColour } from "../lib/overlays";
-  import type { ChartView } from "../lib/types";
+  import type { ChartView, LiveChart } from "../lib/types";
 
-  let { view, sma, rsi }: { view: ChartView; sma: boolean; rsi: boolean } = $props();
-  const last = $derived(view.candles.at(-1)!);
-  const change = $derived(last.close - (view.candles.at(-2)?.close ?? last.close));
+  let { view, live, sma, rsi }: { view: ChartView; live: LiveChart | null; sma: boolean; rsi: boolean } = $props();
+  /** The forming candle, where there is one. The indicators below stay those of the last closed one. */
+  const forming = $derived(live?.candles.at(-1));
+  const last = $derived(forming ?? view.candles.at(-1)!);
+  const change = $derived(forming ? (live?.change_pct ?? 0) : (last.close / (view.candles.at(-2)?.close ?? last.close) - 1) * 100);
   const tone = $derived(change < 0 ? "down" : "up");
 </script>
 
@@ -13,8 +15,8 @@
   <div>
     O <span class={tone}>{price(last.open)}</span>&ensp;H <span class={tone}>{price(last.high)}</span>&ensp;L
     <span class={tone}>{price(last.low)}</span>&ensp;C <span class={tone}>{price(last.close)}</span>&ensp;<span class={tone}
-      >{percent((change / (last.close - change)) * 100, 2)}</span
-    >{#if last.volume > 0}&ensp;Vol {(last.volume / 1_000_000).toFixed(1)}M{/if}
+      >{percent(change, 2)}</span
+    >{#if last.volume > 0}&ensp;Vol {volume(last.volume)}{/if}
   </div>
   {#if sma}
     <div>

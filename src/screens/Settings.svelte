@@ -143,8 +143,8 @@
             <p class="muted">Looking for MetaTrader…</p>
           {:else if desk.feed.state === "on"}
             <p>Candles come from {desk.feed.server || "your broker"}.</p>
-            {#if !desk.feed.spreads}
-              <p>They come without spreads, because MetaTrader still runs an older version of what SignalDesk put there. Update it, then restart MetaTrader.</p>
+            {#if !desk.feed.live}
+              <p>There are no live prices{desk.feed.spreads ? "" : " and no spreads"}, because MetaTrader still runs an older version of what SignalDesk put there. Update it, then restart MetaTrader.</p>
               <button type="button" disabled={desk.busy !== ""} onclick={addToMetatrader}>Update in MetaTrader</button>
             {/if}
           {:else if desk.feed.state === "off"}

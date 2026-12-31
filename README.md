@@ -23,6 +23,10 @@ From then on it starts with MetaTrader, which has to be open while candles are f
 gets them by itself. The service only reads prices and can't place orders. Fetching adds to the candles that are stored and
 never removes any, except those of an old history that your broker got wrong. Such a history begins later than MetaTrader's own.
 
+While MetaTrader is open, prices move on the chart and in the watchlist as they do there, and a candle that closes is fetched by
+itself. Signals still go by closed candles only. After an update of the app that brings a new version of the service, press
+**Settings > Update in MetaTrader** and restart MetaTrader.
+
 Candles come with their spreads, which backtests charge. MetaTrader gives those of the last 100,000 minutes. For all of them, set
 **Tools > Options > Charts > Max bars in chart** to Unlimited there and restart it. It doesn't say what commission your account
 pays: put that in under **Settings > Instruments**.

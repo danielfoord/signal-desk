@@ -4,6 +4,7 @@
 mod analyse;
 mod chat;
 mod error;
+mod live;
 mod news;
 mod outside;
 pub mod ports;
@@ -23,7 +24,10 @@ pub use error::{AppError, PortError};
 pub use news::{Agenda, Blackout};
 pub use reports::{Group, Terms, Tested};
 pub use rotation::{Change, RotationUpdate, RotationView, describe_rotation};
-pub use views::{BacktestView, ChartView, JournalRow, LeftOut, LotView, Mark, MemberView, ScorecardView, TogetherView, WatchRow};
+pub use views::{
+    BacktestView, ChartView, JournalRow, LeftOut, LiveChart, LivePrice, LiveView, LotView, Mark, MemberView, ScorecardView, TogetherView,
+    WatchRow,
+};
 
 use chrono::NaiveDateTime;
 use ports::{
