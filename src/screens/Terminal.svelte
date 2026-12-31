@@ -45,8 +45,8 @@
   {#if desk.agenda}<NewsStrip agenda={desk.agenda} />{/if}
   <div class="chart">
     {#if desk.chart}
-      <Chart view={desk.chart} {drawings} show={{ sma: show.sma, volume: show.volume, rsi: show.rsi }} />
-      <Legend view={desk.chart} sma={show.sma} rsi={show.rsi} />
+      <Chart view={desk.chart} live={desk.live?.chart ?? null} {drawings} show={{ sma: show.sma, volume: show.volume, rsi: show.rsi }} />
+      <Legend view={desk.chart} live={desk.live?.chart ?? null} sma={show.sma} rsi={show.rsi} />
     {:else}
       <p class="muted empty">{desk.loading ? "Getting candles…" : "No chart yet. Fetch candles, or turn on sample data in Settings."}</p>
     {/if}

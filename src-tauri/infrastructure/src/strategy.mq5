@@ -76,10 +76,11 @@ int OnCalculate(const int rates_total,
    ArrayCopy(lows, low, 0, from, count);
    ArrayCopy(closes, close, 0, from, count);
 
-   // Traded volume where the broker gives it, else the number of price changes.
-   bool traded = false;
+   // Traded volume where the broker gives it, and not only for a few candles, else the number of price changes.
+   int with_volume = 0;
    for(int i = 0; i < count; i++)
-      traded = traded || volume[from + i] > 0;
+      with_volume += volume[from + i] > 0 ? 1 : 0;
+   bool traded = with_volume * 2 > count;
    double volumes[];
    ArrayResize(volumes, count);
    for(int i = 0; i < count; i++)

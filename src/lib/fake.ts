@@ -199,7 +199,28 @@ export function fakeApi(now = Date.now()): Api {
     };
   };
 
-  let feed: T.Feed = { state: "on", server: "Broker-Demo", spreads: true };
+  const chart: Api["chart"] = async (symbol, timeframe) => ({
+    symbol,
+    timeframe,
+    candles,
+    strategy: followed(symbol),
+    rule: described(followed(symbol)),
+    unfit: null,
+    caveat: null,
+    lines: [{ name: "SMA(20)", values: mean(20) }, { name: "SMA(50)", values: mean(50) }],
+    rsi_period: 14,
+    rsi: candles.map((_, i) => 50 + 18 * Math.sin(i / 9)),
+    atr: 3.4,
+    marks: [
+      { time: candles[120]!.time, action: "BUY", exits: false, close: candles[120]!.close, rsi: 55, after_pct: 2.1 },
+      { time: candles[128]!.time, action: "SELL", exits: true, close: candles[128]!.close, rsi: 48, after_pct: null },
+    ],
+    signal: signal(symbol),
+    backtest: stats,
+    without_stop: 0,
+    sample: true,
+  });
+  let feed: T.Feed = { state: "on", server: "Broker-Demo", spreads: true, live: true };
   let connection: T.Connection = { state: "no", command: "claude mcp add --scope user signaldesk -- /Applications/SignalDesk.app/Contents/MacOS/SignalDesk mcp" };
 
   return {
@@ -227,7 +248,7 @@ export function fakeApi(now = Date.now()): Api {
     claudeCode: async () => connection,
     connectClaudeCode: async (on) => (connection = { ...connection, state: on ? "yes" : "no" }),
     metatrader: async () => feed,
-    addToMetatrader: async () => (feed = { state: "off", server: null, spreads: false }),
+    addToMetatrader: async () => (feed = { state: "off", server: null, spreads: false, live: false }),
     fetchAndAnalyse: async () => ({ report: [], problems: [] }),
     watchlist: async () =>
       settings.instruments.map((i, n) => ({
@@ -240,27 +261,10 @@ export function fakeApi(now = Date.now()): Api {
         exits: false,
         vetoed: false,
       })),
-    chart: async (symbol, timeframe) => ({
-      symbol,
-      timeframe,
-      candles,
-      strategy: followed(symbol),
-      rule: described(followed(symbol)),
-      unfit: null,
-      caveat: null,
-      lines: [{ name: "SMA(20)", values: mean(20) }, { name: "SMA(50)", values: mean(50) }],
-      rsi_period: 14,
-      rsi: candles.map((_, i) => 50 + 18 * Math.sin(i / 9)),
-      atr: 3.4,
-      marks: [
-        { time: candles[120]!.time, action: "BUY", exits: false, close: candles[120]!.close, rsi: 55, after_pct: 2.1 },
-        { time: candles[128]!.time, action: "SELL", exits: true, close: candles[128]!.close, rsi: 48, after_pct: null },
-      ],
-      signal: signal(symbol),
-      backtest: stats,
-      without_stop: 0,
-      sample: true,
-    }),
+    chart,
+    // Made-up prices don't move.
+    live: async () => null,
+    catchUp: chart,
     backtest: async (symbol, _timeframe, _last, rules, terms) => ({ strategy: rules?.name ?? BUILT_IN, rule: described(rules?.name ?? BUILT_IN), caveat: null, ...tested([symbol], terms) }),
     backtestTogether: async (group, _last, rules, terms) => {
       const symbols = typeof group === "string" ? settings.rotation.symbols : settings.instruments.map((i) => i.symbol);

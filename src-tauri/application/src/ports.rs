@@ -144,6 +144,16 @@ pub struct Feed {
     pub server: Option<String>,
     /// Whether each candle comes with its spread. The service of an older version of the app gives none.
     pub spreads: bool,
+    /// Whether prices come as they move. An older service gives none of those either.
+    pub live: bool,
+}
+
+/// The last candles of an instrument as its price moves, oldest first. The newest is still forming while the market is open.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Moving {
+    pub symbol: Symbol,
+    pub timeframe: Timeframe,
+    pub candles: Vec<Candle>,
 }
 
 /// What MetaTrader answered.
@@ -160,6 +170,8 @@ pub trait MarketData: Send + Sync {
     fn ready(&self) -> Result<(), PortError>;
     /// As many as there are, up to `count`, the last of which may still be forming.
     fn fetch(&self, instrument: &Instrument, timeframe: Timeframe, count: usize) -> Result<Fetched, PortError>;
+    /// What moves now, for each instrument and length that is looked at. It is asked again and again. None while no prices come.
+    fn live(&self, wanted: &[(Symbol, Timeframe)]) -> Result<Option<Vec<Moving>>, PortError>;
     fn feed(&self) -> Result<Feed, PortError>;
     /// Puts the app's service in MetaTrader. The user starts it there.
     fn add(&self) -> Result<(), PortError>;

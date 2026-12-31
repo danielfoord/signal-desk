@@ -13,7 +13,9 @@ Claude gives its judgement and can only hold a new position back.
 | Commission | What the broker takes for each lot of an order, on top of the spread. |
 | Timeframe | How long a bar lasts: 1m, 5m, 15m, 30m, 1h, 4h, 1D, 1W. |
 | Series | Candles in time order, each time once. Only closed ones reach the rule, and none of a weekend. |
-| Service | The small program that the app adds to the user's MetaTrader 5. It gives the app the broker's candles, and can't place an order. |
+| Service | The small program that the app adds to the user's MetaTrader 5. It gives the app the broker's candles and live prices, and can't place an order. |
+| Live price | The price as it moves, with the candle that is still forming. It is there to look at: no strategy, signal or backtest sees it. |
+| Catching up | Getting the candles that closed since the last stored one, for the chart that is looked at. It makes no journalled signal. |
 | Stored candles | All that were fetched so far, by instrument and timeframe. Fetching adds to them and never takes any away. |
 | Split | A share that became several, or several that became one. All its prices before change alike. |
 | Weekend | From Friday to Sunday at 17:00 in New York, when forex and commodities don't trade. Some sources quote them then all the same. |
@@ -123,8 +125,10 @@ Tests in both languages fail if a layer reaches the wrong way.
 ## MetaTrader
 
 Candles come from the user's own MetaTrader 5, without a key: `mql5/Services/SignalDesk.mq5` answers the app's questions through
-files in the folder that every MetaTrader on the computer shares. The broker's times are turned into UTC. Where a broker has no
-short candles that far back and MetaTrader gives longer ones, those are left out.
+files in the folder that every MetaTrader on the computer shares. While the Terminal screen shows prices, the app says which every second,
+and the service writes them to one more file there, up to ten times a second. The broker's times are turned into UTC. Where a broker has no
+short candles that far back and MetaTrader gives longer ones, those are left out. Volume is what was traded where the broker says so
+for most candles, and else how often the price changed.
 
 Some brokers put their old history together wrongly: with the candle of the whole day among the hours, or by Europe's clock before
 they went by New York's, which is an hour off in the weeks when only one of the two has changed. The history then begins after the

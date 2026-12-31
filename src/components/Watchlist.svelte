@@ -5,6 +5,13 @@
   let { desk }: { desk: Desk } = $props();
   const chart = $derived(desk.chart);
   const cost = $derived(desk.settings?.instruments.find((i) => i.symbol === desk.symbol)?.cost_bps);
+  /** The rows with their prices as they move. What each says to do goes by its last closed candle all the same. */
+  const rows = $derived(
+    desk.rows.map((row) => {
+      const live = desk.live?.prices.find((p) => p.symbol === row.symbol);
+      return live ? { ...row, price: live.price, change_pct: live.change_pct, recent: [...row.recent, live.price] } : row;
+    }),
+  );
   const word = (row: (typeof desk.rows)[number]) => (row.exits ? "EXIT" : row.vetoed ? "VETOED" : (row.action ?? ""));
 </script>
 
@@ -13,7 +20,7 @@
     <h2>Watchlist</h2>
     <button class="add" aria-label="Add instrument" onclick={() => (desk.screen = "settings")}>+</button>
   </div>
-  {#each desk.rows as row (row.symbol)}
+  {#each rows as row (row.symbol)}
     <button class="row quiet" aria-pressed={row.symbol === desk.symbol} onclick={() => desk.show(row.symbol, desk.timeframe)}>
       <span>
         <span class="symbol">{row.symbol}</span>

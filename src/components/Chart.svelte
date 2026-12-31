@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import {
     CandlestickSeries,
     createChart,
@@ -6,19 +7,32 @@
     HistogramSeries,
     LineSeries,
     LineStyle,
+    type IChartApi,
     type UTCTimestamp,
   } from "lightweight-charts";
   import { minutesOf, utc } from "../lib/format";
   import { lineColour, overlays } from "../lib/overlays";
-  import type { ChartView, Drawing } from "../lib/types";
+  import type { Candle, ChartView, Drawing, LiveChart } from "../lib/types";
 
-  let { view, drawings, show }: { view: ChartView; drawings: Drawing[]; show: { sma: boolean; volume: boolean; rsi: boolean } } = $props();
+  let {
+    view,
+    live,
+    drawings,
+    show,
+  }: { view: ChartView; live: LiveChart | null; drawings: Drawing[]; show: { sma: boolean; volume: boolean; rsi: boolean } } = $props();
   let element: HTMLDivElement;
+  /** Puts the candles that haven't closed after the others, or takes them away. */
+  let grow: (live: LiveChart | null) => void = () => {};
+  /** The last candle that is drawn. */
+  let end = "";
+  /** How far the chart was zoomed and scrolled, for the next one of the same candles. */
+  let looked: { of: string; end: string; spacing: number; position: number; bars: number } | null = null;
 
   const at = (time: string) => (utc(time).getTime() / 1000) as UTCTimestamp;
 
-  // Rebuilt on every change: a few hundred candles cost nothing, and there is no state to fall out of step.
+  // Rebuilt on every change but a price: a few hundred candles cost nothing, and there is no state to fall out of step.
   $effect(() => {
+    const of = `${view.symbol} ${view.timeframe}`;
     const colour = (name: string) => getComputedStyle(element).getPropertyValue(name).trim();
     const paint = () => {
       const chart = createChart(element, {
@@ -44,13 +58,36 @@
         borderVisible: false,
         priceFormat: { type: "price", precision, minMove: 1 / 10 ** precision },
       });
-      candles.setData(view.candles.map((c) => ({ ...c, time: at(c.time) })));
+      const closed = view.candles.map((c) => ({ ...c, time: at(c.time) }));
+      candles.setData(closed);
+      const bar = (c: Candle) => ({ time: at(c.time), value: c.volume, color: `${colour(c.close >= c.open ? "--buy" : "--sell")}52` });
       // Forex has no volume to show.
-      if (show.volume && view.candles.some((c) => c.volume > 0)) {
-        const volume = chart.addSeries(HistogramSeries, { priceScaleId: "volume", priceLineVisible: false, lastValueVisible: false });
+      const volume =
+        show.volume && view.candles.some((c) => c.volume > 0)
+          ? chart.addSeries(HistogramSeries, { priceScaleId: "volume", priceLineVisible: false, lastValueVisible: false })
+          : null;
+      if (volume) {
         chart.priceScale("volume").applyOptions({ scaleMargins: { top: 0.86, bottom: 0 } });
-        volume.setData(view.candles.map((c) => ({ time: at(c.time), value: c.volume, color: `${colour(c.close >= c.open ? "--buy" : "--sell")}52` })));
+        volume.setData(view.candles.map(bar));
       }
+      const lastClosed = view.candles.at(-1)?.time ?? "";
+      const before = looked;
+      end = lastClosed;
+      grow = (live) => {
+        // Those that closed since the chart was made are on their way. Without them there would be a hole.
+        if (live && (live.closed ?? "") > end) return;
+        if (!live?.candles.length && end !== lastClosed) {
+          candles.setData(closed);
+          volume?.setData(view.candles.map(bar));
+          end = lastClosed;
+        }
+        for (const c of live?.candles ?? []) {
+          if (c.time < end || c.time === lastClosed) continue;
+          candles.update({ ...c, time: at(c.time) });
+          volume?.update(bar(c));
+          end = c.time;
+        }
+      };
       const line = (values: (number | null)[], color: string, pane = 0) => {
         const series = chart.addSeries(LineSeries, { color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false }, pane);
         // The piece that leaves a point has its colour: none across a gap.
@@ -101,20 +138,37 @@
           })),
         ].sort((a, b) => a.time - b.time),
       );
+      const forming = untrack(() => live?.candles ?? []);
+      untrack(() => grow(live));
+      if (before?.of === of) {
+        const more = [...view.candles, ...forming.filter((c) => c.time > lastClosed && c.time <= end)].filter((c) => c.time > before.end).length;
+        chart.timeScale().applyOptions({ barSpacing: before.spacing });
+        // Whoever looks at older candles keeps those, unless more came since than there is room for. Anyone else sees the latest.
+        if (before.position >= 0) chart.timeScale().scrollToPosition(before.position, false);
+        else if (more < before.bars) chart.timeScale().scrollToPosition(before.position - more, false);
+      }
       return chart;
+    };
+    const leave = (chart: IChartApi) => {
+      const scale = chart.timeScale();
+      const spacing = scale.options().barSpacing;
+      looked = { of, end, spacing, position: scale.scrollPosition(), bars: scale.width() / spacing };
+      chart.remove();
     };
     let chart = paint();
     // The colours come from the theme.
     const theme = new MutationObserver(() => {
-      chart.remove();
+      leave(chart);
       chart = paint();
     });
     theme.observe(document.documentElement, { attributeFilter: ["data-theme"] });
     return () => {
       theme.disconnect();
-      chart.remove();
+      leave(chart);
     };
   });
+
+  $effect(() => grow(live));
 </script>
 
 <div bind:this={element} class="chart"></div>

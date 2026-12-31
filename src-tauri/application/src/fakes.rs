@@ -63,6 +63,10 @@ struct State {
     reviewed_with_news: bool,
     to_show: Option<ToShow>,
     connected: bool,
+    /// What moves now, for everything that is asked for.
+    moving: Option<Vec<Candle>>,
+    /// How many candles were last asked for.
+    count: usize,
 }
 
 impl Default for State {
@@ -103,6 +107,8 @@ impl Default for State {
             reviewed_with_news: false,
             to_show: None,
             connected: false,
+            moving: None,
+            count: 0,
         }
     }
 }
@@ -267,6 +273,12 @@ impl World {
     pub fn reviewed_with_news(&self) -> bool {
         self.0.lock().unwrap().reviewed_with_news
     }
+    pub fn moves(&self, candles: Vec<Candle>) {
+        self.0.lock().unwrap().moving = Some(candles);
+    }
+    pub fn count(&self) -> usize {
+        self.0.lock().unwrap().count
+    }
     /// MetaTrader runs with a service that gives this spread.
     pub fn spread(&self, spread: f64) {
         let mut state = self.0.lock().unwrap();
@@ -349,7 +361,13 @@ impl MarketData for World {
     }
     fn feed(&self) -> Result<Feed, PortError> {
         let State { feeding: state, spread, .. } = *self.0.lock().unwrap();
-        Ok(Feed { state, server: (state == Feeding::On).then(|| "Broker-Demo".into()), spreads: spread.is_some() })
+        Ok(Feed { state, server: (state == Feeding::On).then(|| "Broker-Demo".into()), spreads: spread.is_some(), live: spread.is_some() })
+    }
+    fn live(&self, wanted: &[(Symbol, Timeframe)]) -> Result<Option<Vec<Moving>>, PortError> {
+        let Some(candles) = self.0.lock().unwrap().moving.clone() else { return Ok(None) };
+        let of =
+            |(symbol, timeframe): &(Symbol, Timeframe)| Moving { symbol: symbol.clone(), timeframe: *timeframe, candles: candles.clone() };
+        Ok(Some(wanted.iter().map(of).collect()))
     }
     fn add(&self) -> Result<(), PortError> {
         self.0.lock().unwrap().feeding = Feeding::Off;
@@ -363,6 +381,7 @@ impl MarketData for World {
         {
             let mut state = self.0.lock().unwrap();
             state.downloads = state.downloads.checked_sub(1).ok_or(PortError("it stopped".into()))?;
+            state.count = count;
         }
         if count == 5000 {
             return Ok(Fetched { candles: fund(&instrument.symbol, self.now()), ..Fetched::default() });

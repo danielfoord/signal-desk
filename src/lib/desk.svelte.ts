@@ -75,6 +75,8 @@ export class Desk {
   loading = $state(false);
   /** Whether candles come from MetaTrader. Null until that is known. */
   feed = $state.raw<T.Feed | null>(null);
+  /** Prices as they move. Null while none come. */
+  live = $state.raw<T.Live | null>(null);
   busy = $state("");
   /** Goes up when another program changed the settings, for a screen to work out again what it shows. */
   outside = $state(0);
@@ -87,6 +89,8 @@ export class Desk {
 
   /** Counts choices of chart, so that a slow answer for an old one is dropped. */
   private choice = 0;
+  /** The candle that a chart last caught up with, so that one that can't be had isn't asked for again and again. */
+  private caughtUp = "";
 
   constructor(readonly api: Api) {}
 
@@ -114,6 +118,39 @@ export class Desk {
   /** MetaTrader is opened and closed outside the window, so this is asked again and again. */
   async lookForMetatrader(): Promise<void> {
     this.feed = await this.api.metatrader().catch(() => null);
+  }
+
+  /** Asks for prices as they move, while they are looked at. Gives how many milliseconds to wait before the next time. */
+  async lookAtPrices(): Promise<number> {
+    const { symbol, timeframe, choice } = this;
+    if (!symbol || !this.feed?.live || this.settings?.sample_data || this.screen !== "terminal" || document.hidden) {
+      this.live = null;
+      return 500;
+    }
+    const live = await this.api.live(symbol, timeframe).catch(() => null);
+    // Another chart was chosen meanwhile.
+    if (choice !== this.choice) return 0;
+    if (!same(live, this.live)) this.live = live;
+    void this.catchUp();
+    return live ? 100 : 500;
+  }
+
+  /** Gets the candles that closed since the chart was made. */
+  private async catchUp(): Promise<void> {
+    const { chart, choice, symbol, timeframe } = this;
+    const closed = this.live?.chart?.closed;
+    const last = chart?.candles.at(-1)?.time;
+    const candle = `${symbol} ${timeframe} ${closed}`;
+    if (!closed || !last || closed <= last || candle === this.caughtUp) return;
+    this.caughtUp = candle;
+    try {
+      const chart = await this.api.catchUp(symbol, timeframe);
+      if (choice !== this.choice) return;
+      this.chart = chart;
+      if (timeframe === this.settings?.timeframe) this.rows = await this.api.watchlist();
+    } catch (e) {
+      if (choice === this.choice) this.problems = [String(e)];
+    }
   }
 
   /** Whether the user has to do something in MetaTrader before there can be new candles. */
@@ -194,6 +231,7 @@ export class Desk {
     this.symbol = symbol;
     this.timeframe = timeframe;
     this.chart = null;
+    if (this.live) this.live = { ...this.live, chart: null };
     this.agenda = null;
     this.sentiment = null;
     this.loading = symbol !== "";

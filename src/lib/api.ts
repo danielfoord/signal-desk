@@ -20,6 +20,10 @@ export interface Api {
   fetchAndAnalyse(timeframe: T.Timeframe): Promise<T.Run>;
   watchlist(): Promise<T.WatchRow[]>;
   chart(symbol: string, timeframe: T.Timeframe): Promise<T.ChartView>;
+  /** The watchlist's prices and the chart's forming candle as they are now. Null while none come. */
+  live(symbol: string, timeframe: T.Timeframe): Promise<T.Live | null>;
+  /** The chart with the candles that closed since. */
+  catchUp(symbol: string, timeframe: T.Timeframe): Promise<T.ChartView>;
   /** `rules` is the strategy to test; without one it is the built-in rule. Candles it lacks are downloaded. */
   backtest(symbol: string, timeframe: T.Timeframe, last: number | null, rules: T.Rules | null, terms: T.Terms): Promise<T.Backtest>;
   /** Several instruments in one account. "followed" tests each with its own strategy; null is the built-in rule for all. */

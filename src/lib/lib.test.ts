@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Desk } from "./desk.svelte";
 import { breakout, fakeApi } from "./fake";
-import { gained, money, roughly, span, headline, percent, price, sparkline, utc, tooLong } from "./format";
+import { gained, money, roughly, span, headline, percent, price, sparkline, utc, tooLong, volume } from "./format";
 import { same, withChanges } from "./merge";
 import { overlays } from "./overlays";
 import type { ChartView, Rules, Settings, Signal } from "./types";
@@ -15,6 +15,7 @@ describe("format", () => {
   it("shows money, and how long something took", () => {
     expect([money(3000), money(12.5), money(-4.256), money(1234.56), money(0)]).toEqual(["£3,000", "£12.50", "-£4.26", "£1,235", "£0"]);
     expect([gained(12.5), gained(-300), gained(0)]).toEqual(["+£12.50", "-£300", "£0"]);
+    expect([volume(0), volume(191), volume(4760), volume(52_310_000)]).toEqual(["0", "191", "4.8k", "52.3m"]);
     expect([roughly(12_500, 20_000), roughly(50_000, 150_000), roughly(1_250_000, 2_000_000)]).toEqual(["£12,500", "£50k", "£1.3m"]);
     const from = "2024-01-02T00:00:00";
     expect(["2024-01-03", "2024-02-20", "2024-07-02", "2025-01-02", "2026-04-02"].map((to) => span(from, `${to}T00:00:00`))).toEqual(["1 day", "49 days", "6 months", "1 year", "2 years 3 months"]);

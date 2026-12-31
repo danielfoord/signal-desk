@@ -74,6 +74,8 @@ pub fn run() {
             commands::ask,
             commands::watchlist,
             commands::chart,
+            commands::live,
+            commands::catch_up,
             commands::backtest,
             commands::backtest_together,
             commands::presets,

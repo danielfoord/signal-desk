@@ -337,23 +337,23 @@ describe("the window", () => {
 
   it("puts its service in MetaTrader at the press of a button, and says when candles come from there", async () => {
     const api = fakeApi();
-    let feed: Awaited<ReturnType<typeof api.metatrader>> = { state: "missing", server: null, spreads: false };
+    let feed: Awaited<ReturnType<typeof api.metatrader>> = { state: "missing", server: null, spreads: false, live: false };
     api.metatrader = async () => feed;
-    api.addToMetatrader = async () => (feed = { state: "off", server: null, spreads: false });
+    api.addToMetatrader = async () => (feed = { state: "off", server: null, spreads: false, live: false });
     await api.saveSettings({ ...(await api.settings()), sample_data: false });
     await open(api);
     await fireEvent.click(await screen.findByRole("button", { name: "MetaTrader isn’t sending candles" }));
     await fireEvent.click(await screen.findByRole("button", { name: "Add to MetaTrader" }));
     expect(await screen.findByText(/choose Add service/)).toBeTruthy();
     // The user starts it in MetaTrader, and the window sees that by itself.
-    feed = { state: "on", server: "Broker-Demo", spreads: true };
+    feed = { state: "on", server: "Broker-Demo", spreads: true, live: true };
     expect(await screen.findByText("Candles come from Broker-Demo.", {}, { timeout: 5000 })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "MetaTrader isn’t sending candles" })).toBeNull();
   });
 
-  it("updates its service in MetaTrader where that gives no spreads yet", async () => {
+  it("updates its service in MetaTrader where that gives no live prices yet", async () => {
     const api = fakeApi();
-    let feed: Awaited<ReturnType<typeof api.metatrader>> = { state: "on", server: "Broker-Demo", spreads: false };
+    let feed: Awaited<ReturnType<typeof api.metatrader>> = { state: "on", server: "Broker-Demo", spreads: false, live: false };
     api.metatrader = async () => feed;
     const update = vi.fn(async () => feed);
     api.addToMetatrader = update;
@@ -364,18 +364,65 @@ describe("the window", () => {
     await waitFor(() => expect(update).toHaveBeenCalled());
     // The older one runs until then.
     expect(screen.getByRole("button", { name: "Update in MetaTrader" })).toBeTruthy();
-    feed = { state: "on", server: "Broker-Demo", spreads: true };
+    feed = { state: "on", server: "Broker-Demo", spreads: true, live: true };
     await waitFor(() => expect(screen.queryByRole("button", { name: "Update in MetaTrader" })).toBeNull(), { timeout: 5000 });
+  });
+
+  it("shows prices as they move, and the last close again once none come", async () => {
+    const api = fakeApi();
+    await api.saveSettings({ ...(await api.settings()), sample_data: false });
+    const view = await api.chart("AAPL", "1day");
+    const last = view.candles.at(-1)!;
+    const forming = { ...last, time: "2099-01-05T00:00:00", close: 321.45, high: 322.5 };
+    let price: number | null = 321.45;
+    api.live = async (symbol) =>
+      price === null ? null : { prices: [{ symbol, price, change_pct: 1.23 }], chart: { candles: [{ ...forming, close: price }], closed: last.time, change_pct: 1.23 } };
+    const caughtUp = vi.spyOn(api, "catchUp");
+    await open(api);
+    const row = () => screen.getByRole("button", { name: /AAPL/ }).textContent;
+    await waitFor(() => expect(row()).toContain("321.45"), { timeout: 3000 });
+    expect(row()).toContain("+1.23%");
+    expect(screen.getByText("322.50")).toBeTruthy();
+    expect(screen.getByText(/MetaTrader, live/)).toBeTruthy();
+    price = 320.05;
+    await waitFor(() => expect(row()).toContain("320.05"));
+    expect(caughtUp).not.toHaveBeenCalled();
+    price = null;
+    await waitFor(() => expect(row()).toContain(last.close.toFixed(2)));
+    expect(screen.queryByText(/MetaTrader, live/)).toBeNull();
+    expect(screen.queryByText("322.50")).toBeNull();
+  });
+
+  it("gets a candle that closed once, and says so if it can't", async () => {
+    const api = fakeApi();
+    await api.saveSettings({ ...(await api.settings()), sample_data: false });
+    const view = await api.chart("AAPL", "1day");
+    const closed = { ...view.candles.at(-1)!, time: "2099-01-04T00:00:00" };
+    const chart: Awaited<ReturnType<typeof api.live>> = { prices: [], chart: { candles: [], closed: closed.time, change_pct: null } };
+    api.live = async () => chart;
+    const caughtUp = vi.fn(async () => ({ ...view, sample: false, candles: [...view.candles, closed] }));
+    api.catchUp = caughtUp;
+    await open(api);
+    expect(await screen.findByText(/Last closed bar 2099-01-04/, {}, { timeout: 3000 })).toBeTruthy();
+    await new Promise((later) => setTimeout(later, 350));
+    expect(caughtUp).toHaveBeenCalledExactlyOnceWith("AAPL", "1day");
+    cleanup();
+    const failing = vi.fn(async () => Promise.reject("MetaTrader: it stopped"));
+    api.catchUp = failing;
+    await open(api);
+    expect((await screen.findByRole("alert", {}, { timeout: 3000 })).textContent).toContain("it stopped");
+    await new Promise((later) => setTimeout(later, 350));
+    expect(failing).toHaveBeenCalledTimes(1);
   });
 
   it("says where MetaTrader is missing, and what goes wrong in adding to it", async () => {
     const api = fakeApi();
-    api.metatrader = async () => ({ state: "not_found", server: null, spreads: false });
+    api.metatrader = async () => ({ state: "not_found", server: null, spreads: false, live: false });
     await open(api);
     await click("Settings");
     expect(await screen.findByText(/MetaTrader 5 wasn’t found/)).toBeTruthy();
     cleanup();
-    api.metatrader = async () => ({ state: "missing", server: null, spreads: false });
+    api.metatrader = async () => ({ state: "missing", server: null, spreads: false, live: false });
     api.addToMetatrader = async () => Promise.reject("MetaTrader: can't write");
     await open(api);
     await click("Settings");

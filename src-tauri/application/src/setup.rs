@@ -7,7 +7,7 @@ use crate::{
 use chrono::TimeDelta;
 use signaldesk_domain::{
     DomainError,
-    market::{Instrument, Series, Timeframe},
+    market::{Instrument, Series, Symbol, Timeframe},
     settings::Settings,
 };
 
@@ -80,12 +80,31 @@ impl Desk {
     }
 
     fn download(&self, instrument: &Instrument, timeframe: Timeframe) -> Result<(), AppError> {
-        let Fetched { candles, wrong } = self.market.fetch(instrument, timeframe, MOST)?;
+        self.download_last(instrument, timeframe, MOST)
+    }
+
+    fn download_last(&self, instrument: &Instrument, timeframe: Timeframe, count: usize) -> Result<(), AppError> {
+        let Fetched { candles, wrong } = self.market.fetch(instrument, timeframe, count)?;
         let series = Series::new(candles).without_weekends(timeframe, instrument.class).closed(timeframe, self.clock.now());
         if series.is_empty() {
             return Err(AppError::NoData(instrument.symbol.to_string()));
         }
         Ok(self.candles.replace(&instrument.symbol, timeframe, series, &Series::new(wrong))?)
+    }
+
+    /// Gets the candles that closed since the last stored one, for a chart that is looked at.
+    pub fn catch_up(&self, symbol: &Symbol, timeframe: Timeframe) -> Result<(), AppError> {
+        let settings = self.settings()?;
+        let instrument = settings.instrument(symbol)?;
+        if settings.sample_data {
+            return Ok(());
+        }
+        let stored = self.stored(instrument, timeframe)?;
+        // Without a spread it may be from another source than MetaTrader, which is replaced as a whole.
+        let Some(last) = stored.last().filter(|c| c.spread.is_some()) else { return self.download(instrument, timeframe) };
+        let passed = (self.clock.now() - last.time).num_minutes() / timeframe.duration().num_minutes();
+        // It is the last closed one until the next has closed too.
+        if passed < 2 { Ok(()) } else { self.download_last(instrument, timeframe, MOST.min(passed as usize + 1)) }
     }
 
     /// The candles, downloaded first if there are none of this length yet.
@@ -228,10 +247,28 @@ mod tests {
     }
 
     #[test]
+    fn a_chart_catches_up_with_only_the_candles_it_lacks() {
+        let (desk, world) = desk(World::default());
+        let settings = desk.settings().unwrap();
+        // How many are asked for where the last stored one opened so many days ago.
+        let asked = |n: usize, days: i64, spread| {
+            let symbol = &settings.instruments[n].symbol;
+            let last = Candle::new(desk.clock.now() - TimeDelta::days(days), 50.0, 51.0, 49.0, 50.0).unwrap().with_spread(spread);
+            desk.candles.add(symbol, Timeframe::D1, Series::new(vec![last])).unwrap();
+            desk.catch_up(symbol, Timeframe::D1).unwrap();
+            world.count()
+        };
+        assert_eq!(asked(0, 1, Some(0.1)), 0, "none has closed since");
+        assert_eq!(asked(0, 0, Some(0.1)), 0);
+        assert_eq!(asked(1, 4, Some(0.1)), 5);
+        assert_eq!(asked(2, 4, None), MOST, "it isn't known to be MetaTrader's");
+    }
+
+    #[test]
     fn the_service_is_added_to_metatrader_and_started_there() {
         let (desk, _) = desk(World::default());
-        assert_eq!(desk.metatrader().unwrap(), Feed { state: Feeding::Missing, server: None, spreads: false });
-        assert_eq!(desk.add_to_metatrader().unwrap(), Feed { state: Feeding::Off, server: None, spreads: false });
+        assert_eq!(desk.metatrader().unwrap(), Feed { state: Feeding::Missing, server: None, spreads: false, live: false });
+        assert_eq!(desk.add_to_metatrader().unwrap(), Feed { state: Feeding::Off, server: None, spreads: false, live: false });
     }
 
     #[test]

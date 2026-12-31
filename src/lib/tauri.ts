@@ -21,6 +21,8 @@ export const tauriApi: Api = {
   fetchAndAnalyse: (timeframe) => invoke("fetch_and_analyse", { timeframe }),
   watchlist: () => invoke("watchlist"),
   chart: (symbol, timeframe) => invoke("chart", { symbol, timeframe }),
+  live: (symbol, timeframe) => invoke("live", { symbol, timeframe }),
+  catchUp: (symbol, timeframe) => invoke("catch_up", { symbol, timeframe }),
   backtest: (symbol, timeframe, last, rules, terms) => invoke("backtest", { symbol, timeframe, last, rules, terms }),
   backtestTogether: (group, last, rules, terms) =>
     invoke("backtest_together", { group, last, followed: rules === "followed", rules: rules === "followed" ? null : rules, terms }),

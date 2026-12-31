@@ -25,6 +25,11 @@ const exact = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 6 });
 /** Lots, units and rates: as many decimals as there are, without those of rounding. */
 export const count = (value: number): string => exact.format(value);
 
+const rough = new Intl.NumberFormat("en-GB", { notation: "compact", maximumFractionDigits: 1 });
+
+/** Of a candle: 4.8k or 52.3m. */
+export const volume = (value: number): string => rough.format(value);
+
 /** For an axis up to `most`, where there is little room. */
 export const roughly = (value: number, most: number): string => (most < 100_000 ? whole : short).format(value);
 
