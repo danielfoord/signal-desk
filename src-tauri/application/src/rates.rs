@@ -45,7 +45,7 @@ impl Desk {
     }
 
     fn download_rates(&self, pair: &Instrument, now: NaiveDateTime) -> Result<Series, AppError> {
-        let candles = self.market.fetch(pair, Timeframe::D1, HISTORY)?;
+        let candles = self.market.fetch(pair, Timeframe::D1, HISTORY)?.candles;
         let series = Series::new(candles).without_weekends(Timeframe::D1, pair.class).closed(Timeframe::D1, now);
         if series.is_empty() {
             return Err(PortError("there are no candles of it".into()).into());

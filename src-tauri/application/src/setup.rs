@@ -2,7 +2,7 @@
 
 use crate::{
     AppError, Desk, PortError,
-    ports::{Credential, Feed, Secret, SignInStep},
+    ports::{Credential, Feed, Fetched, Secret, SignInStep},
 };
 use chrono::TimeDelta;
 use signaldesk_domain::{
@@ -80,12 +80,12 @@ impl Desk {
     }
 
     fn download(&self, instrument: &Instrument, timeframe: Timeframe) -> Result<(), AppError> {
-        let candles = self.market.fetch(instrument, timeframe, MOST)?;
+        let Fetched { candles, wrong } = self.market.fetch(instrument, timeframe, MOST)?;
         let series = Series::new(candles).without_weekends(timeframe, instrument.class).closed(timeframe, self.clock.now());
         if series.is_empty() {
             return Err(AppError::NoData(instrument.symbol.to_string()));
         }
-        Ok(self.candles.add(&instrument.symbol, timeframe, series)?)
+        Ok(self.candles.replace(&instrument.symbol, timeframe, series, &Series::new(wrong))?)
     }
 
     /// The candles, downloaded first if there are none of this length yet.
@@ -295,6 +295,17 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_history_that_is_wrong_goes_when_candles_are_fetched_again() {
+        let (desk, world) = desk(World::default());
+        let symbol = &desk.settings().unwrap().instruments[0].symbol;
+        desk.refresh(Timeframe::H1).unwrap();
+        let before = desk.candles.load(symbol, Timeframe::H1).unwrap();
+        world.wrong(40);
+        desk.refresh(Timeframe::H1).unwrap();
+        assert_eq!(desk.candles.load(symbol, Timeframe::H1).unwrap().candles(), &before.candles()[40..]);
+    }
+
+    #[test]
     fn candles_whose_spreads_cant_be_had_are_tested_without_and_not_asked_for_each_time() {
         let (desk, world) = desk(World::default());
         let symbol = &desk.settings().unwrap().instruments[0].symbol;
@@ -315,7 +326,7 @@ mod tests {
         let (desk, world) = desk(World::default());
         let settings = desk.settings().unwrap();
         // The candles that are fetched have every day of the week.
-        let all = desk.market.fetch(&settings.instruments[0], Timeframe::D1, 1).unwrap();
+        let all = desk.market.fetch(&settings.instruments[0], Timeframe::D1, 1).unwrap().candles;
         let weekdays = |series: &Series| series.candles().iter().all(|c| c.time.weekday().num_days_from_monday() < 5);
         desk.refresh(Timeframe::D1).unwrap();
         for instrument in &settings.instruments {

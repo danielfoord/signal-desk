@@ -108,6 +108,7 @@ Claude gives its judgement and can only hold a new position back.
     the same time the newer one counts. Where they show that a share was split since, the older prices and volumes are brought to
     the new ones. Those that a version before MetaTrader stored are read until MetaTrader's are there, which then get what the old
     ones have from before their first. Only candles that open at the same times are joined, and the old files are left alone.
+    The one exception is a broker's history that turns out to be wrong: that goes when candles are fetched again.
 
 ## Layers
 
@@ -121,6 +122,10 @@ Tests in both languages fail if a layer reaches the wrong way.
 Candles come from the user's own MetaTrader 5, without a key: `mql5/Services/SignalDesk.mq5` answers the app's questions through
 files in the folder that every MetaTrader on the computer shares. The broker's times are turned into UTC. Where a broker has no
 short candles that far back and MetaTrader gives longer ones, those are left out.
+
+Some brokers put their old history together wrongly: with the candle of the whole day among the hours, or by Europe's clock before
+they went by New York's, which is an hour off in the weeks when only one of the two has changed. The history then begins after the
+last week that shows it. Nothing is repaired: a shorter history that is right is better than a longer one that isn't.
 
 A strategy can be exported as an MQL5 indicator with arrows and alerts. It places no trades. Its rules run in code that is
 translated from `domain/src/portable`, which the backtest runs too, so neither can be changed without the other.

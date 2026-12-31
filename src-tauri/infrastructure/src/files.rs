@@ -161,11 +161,11 @@ impl CandleStore for CsvCandles {
     }
 
     /// A file that can't be read is left as it is, and nothing is added.
-    fn add(&self, symbol: &Symbol, timeframe: Timeframe, series: Series) -> Result<(), PortError> {
+    fn replace(&self, symbol: &Symbol, timeframe: Timeframe, series: Series, wrong: &Series) -> Result<(), PortError> {
         let name = Self::name(symbol, timeframe);
         let path = self.folder.join(&name);
         let all = match (candles(&path)?, &self.older) {
-            (Some(stored), _) => series.with_older(stored),
+            (Some(stored), _) => series.with_older(stored.without_wrong(wrong)),
             // What the older version left may be damaged. That must not stand in the way of new ones.
             (None, Some(older)) if self.joined => series.continuing(candles(&older.join(&name)).ok().flatten().unwrap_or_default()),
             (None, _) => series,
@@ -521,6 +521,18 @@ mod tests {
         assert!(store.load(&symbol(), Timeframe::H1).unwrap_err().0.contains("line 2"));
         assert!(store.add(&symbol(), Timeframe::H1, all).unwrap_err().0.contains("line 2"));
         assert_eq!(fs::read_to_string(&file).unwrap(), bad);
+    }
+
+    #[test]
+    fn a_wrong_history_is_replaced_and_everything_after_it_stays() {
+        let store = CsvCandles::new(scratch("wrong"));
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 6, 1).unwrap().and_hms_opt(9, 0, 0).unwrap();
+        let all = Sample.series(&symbol(), Timeframe::H1, 50, now);
+        let part = |from: usize, to: usize| Series::new(all.candles()[from..to].to_vec());
+        store.add(&symbol(), Timeframe::H1, part(0, 45)).unwrap();
+        // The answer lacks 30 to 40, which are stored.
+        store.replace(&symbol(), Timeframe::H1, part(40, 50), &part(0, 30)).unwrap();
+        assert_eq!(store.load(&symbol(), Timeframe::H1).unwrap(), part(30, 50));
     }
 
     #[test]

@@ -48,7 +48,11 @@ pub trait CandleStore: Send + Sync {
     /// Empty if there are none.
     fn load(&self, symbol: &Symbol, timeframe: Timeframe) -> Result<Series, PortError>;
     /// Adds them to those that are stored: newer ones win, and none is ever lost.
-    fn add(&self, symbol: &Symbol, timeframe: Timeframe, series: Series) -> Result<(), PortError>;
+    fn add(&self, symbol: &Symbol, timeframe: Timeframe, series: Series) -> Result<(), PortError> {
+        self.replace(symbol, timeframe, series, &Series::default())
+    }
+    /// The same, but without a stored history that turned out to be `wrong`.
+    fn replace(&self, symbol: &Symbol, timeframe: Timeframe, series: Series, wrong: &Series) -> Result<(), PortError>;
 }
 
 pub trait Journal: Send + Sync {
@@ -142,12 +146,20 @@ pub struct Feed {
     pub spreads: bool,
 }
 
+/// What MetaTrader answered.
+#[derive(Debug, Clone, Default)]
+pub struct Fetched {
+    pub candles: Vec<Candle>,
+    /// Those from before the first of these, where the broker's history can't be right. Only good for finding them among stored ones.
+    pub wrong: Vec<Candle>,
+}
+
 /// The user's MetaTrader, where candles come from.
 pub trait MarketData: Send + Sync {
     /// Says what to do if it can't be asked for candles now.
     fn ready(&self) -> Result<(), PortError>;
     /// As many as there are, up to `count`, the last of which may still be forming.
-    fn fetch(&self, instrument: &Instrument, timeframe: Timeframe, count: usize) -> Result<Vec<Candle>, PortError>;
+    fn fetch(&self, instrument: &Instrument, timeframe: Timeframe, count: usize) -> Result<Fetched, PortError>;
     fn feed(&self) -> Result<Feed, PortError>;
     /// Puts the app's service in MetaTrader. The user starts it there.
     fn add(&self) -> Result<(), PortError>;
