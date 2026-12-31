@@ -195,6 +195,7 @@ fn stance_name(stance: Stance) -> &'static str {
 /// A signal in words, for a message or the terminal.
 pub fn describe(s: &Signal) -> String {
     let action = match s.action {
+        _ if s.exits() => "EXIT",
         Action::Buy => "BUY",
         Action::Sell => "SELL",
         Action::Hold => "HOLD",
@@ -352,6 +353,8 @@ mod tests {
         // The default stop, half as far away, makes it twice as large.
         let lent = sized(5.0, 5.0, trend(0.0)).size.unwrap();
         assert!((lent.position_pct - 20.0).abs() < 1e-9 && (lent.stop - signal.close * 0.95).abs() < 1e-9, "{lent:?}");
+        let closing = Signal { previous: Stance::Short, stance: Stance::Flat, ..signal.clone() };
+        assert!(describe(&closing).contains("EXIT (target flat)") && !describe(&closing).contains("BUY"));
         let bare = sized(5.0, 0.0, trend(0.0));
         assert_eq!(bare.size, None);
         assert!(describe(&bare).contains("No stop, so no size"));

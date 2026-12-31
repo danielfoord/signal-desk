@@ -14,7 +14,7 @@ use signaldesk_domain::{
     rules::Rules,
     scorecard,
     settings::Settings,
-    signal::{Action, Proposal},
+    signal::{Action, Proposal, Signal},
     sizing::Sizing,
     strategy::{Line, Plan, Stance, Strategy},
 };
@@ -131,6 +131,7 @@ impl Desk {
                 change_pct: None,
                 recent: Vec::new(),
                 action: None,
+                exits: false,
                 vetoed: false,
             };
             // One without candles yet still has its row.
@@ -160,6 +161,7 @@ impl Desk {
                     }
                 };
                 row.action = signal.as_ref().map(|s| s.action);
+                row.exits = signal.as_ref().is_some_and(Signal::exits);
                 row.vetoed = signal.is_some_and(|s| s.vetoed);
             }
             rows.push(row);
@@ -187,11 +189,15 @@ impl Desk {
             .filter(|&i| stances[i] != stances[i - 1])
             .map(|i| {
                 let rising = stances[i].sign() > stances[i - 1].sign();
-                let direction = if stances[i] == Stance::Flat { if rising { 1.0 } else { -1.0 } } else { stances[i].sign() };
-                let after_pct = candles.get(i + AFTER).map(|later| direction * (later.close / candles[i + 1].open - 1.0) * 100.0);
+                let exits = stances[i] == Stance::Flat;
+                let after_pct = candles
+                    .get(i + AFTER)
+                    .filter(|_| !exits)
+                    .map(|later| stances[i].sign() * (later.close / candles[i + 1].open - 1.0) * 100.0);
                 Mark {
                     time: candles[i].time,
                     action: if rising { Action::Buy } else { Action::Sell },
+                    exits,
                     close: candles[i].close,
                     rsi: rsi[i],
                     after_pct,
@@ -418,6 +424,7 @@ mod tests {
         assert_eq!(view.strategy, "Built-in trend rule");
         assert!(view.sample && !view.marks.is_empty() && view.signal.is_some() && view.atr.is_some());
         assert!(view.marks.iter().any(|m| m.after_pct.is_some()));
+        assert!(view.marks.iter().any(|m| m.exits) && view.marks.iter().all(|m| !m.exits || m.after_pct.is_none()));
         assert!(view.marks.iter().all(|m| m.time >= view.candles[0].time));
         assert!(world.journal().is_empty());
     }

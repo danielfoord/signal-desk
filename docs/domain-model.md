@@ -29,6 +29,7 @@ Claude gives its judgement and can only hold a new position back.
 | Draft | A strategy Claude wrote from the user's words. Nothing follows it until the user saves it and says so. |
 | Stance | Long, flat or short. Short only where the instrument may go short. |
 | Action | What to do to move between stances: buy, sell or hold. |
+| Exit | A buy or sell that closes a position and opens none. The screens and messages call it EXIT, never BUY or SELL. |
 | Signal | The rule's answer for one closed bar, with Claude's review if it was asked. |
 | Review | Claude agrees or disagrees, with confidence, risks and what would prove it wrong. |
 | Veto | A review that disagrees with opening a position. Nothing is opened. |

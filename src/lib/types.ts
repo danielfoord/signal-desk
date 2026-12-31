@@ -408,8 +408,11 @@ export interface Together extends Omit<Backtest, "strategy" | "caveat"> {
 export interface Mark {
   time: string;
   action: Action;
+  /** Whether the action closes a position and opens none. */
+  exits: boolean;
   close: number;
   rsi: number | null;
+  /** Null while the candles haven't closed, and for an exit. */
   after_pct: number | null;
 }
 
@@ -443,6 +446,8 @@ export interface WatchRow {
   change_pct: number | null;
   recent: number[];
   action: Action | null;
+  /** Whether the action closes a position and opens none. */
+  exits: boolean;
   vetoed: boolean;
 }
 

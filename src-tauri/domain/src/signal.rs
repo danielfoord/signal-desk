@@ -43,6 +43,11 @@ impl Signal {
     pub fn opens(&self) -> bool {
         self.stance != self.previous && self.stance != Stance::Flat && !self.vetoed && self.held_for.is_none()
     }
+
+    /// Whether it closes a position and opens none.
+    pub fn exits(&self) -> bool {
+        self.action != Action::Hold && !self.opens()
+    }
 }
 
 /// A signal before Claude has had a say.
@@ -162,6 +167,20 @@ mod tests {
         assert_eq!(decided(Long, Short, no, false), (Action::Sell, true, false));
         assert_eq!(decided(Short, Long, None, true), (Action::Buy, false, true));
         assert_eq!(decided(Flat, Flat, yes, true), (Action::Hold, false, false));
+    }
+
+    #[test]
+    fn a_signal_that_opens_nothing_is_an_exit() {
+        use Stance::*;
+        let exits = |previous, stance, verdict: Option<Verdict>, news: bool| {
+            proposal(previous, stance).decide(verdict.map(review), news.then(|| "CPI".to_owned())).exits()
+        };
+        assert!(exits(Long, Flat, None, false) && exits(Short, Flat, None, false));
+        // A reversal opens a position, unless that is held back.
+        assert!(!exits(Long, Short, None, false) && !exits(Short, Long, None, false));
+        assert!(exits(Long, Short, Some(Verdict::Disagree), false) && exits(Short, Long, None, true));
+        assert!(!exits(Flat, Long, None, false) && !exits(Flat, Short, None, false));
+        assert!(!exits(Flat, Long, Some(Verdict::Disagree), false) && !exits(Short, Short, None, false));
     }
 
     #[test]

@@ -5,7 +5,7 @@
   let { desk }: { desk: Desk } = $props();
   const chart = $derived(desk.chart);
   const cost = $derived(desk.settings?.instruments.find((i) => i.symbol === desk.symbol)?.cost_bps);
-  const word = (row: (typeof desk.rows)[number]) => (row.vetoed ? "VETOED" : (row.action ?? ""));
+  const word = (row: (typeof desk.rows)[number]) => (row.exits ? "EXIT" : row.vetoed ? "VETOED" : (row.action ?? ""));
 </script>
 
 <aside aria-label="Watchlist">
