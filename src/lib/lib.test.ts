@@ -24,11 +24,17 @@ describe("format", () => {
     expect(utc("2026-01-02T03:04:05").toISOString()).toBe("2026-01-02T03:04:05.000Z");
   });
 
-  it("says wait for news and vetoed for Claude", () => {
-    const signal = { action: "HOLD", vetoed: false, held_for: null } as Signal;
+  it("says exit when nothing opens, wait for news and vetoed for Claude", () => {
+    const signal = { previous: "flat", stance: "long", action: "HOLD", vetoed: false, held_for: null } as Signal;
     expect(headline(signal)).toBe("HOLD");
     expect(headline({ ...signal, vetoed: true })).toBe("VETOED");
-    expect(headline({ ...signal, vetoed: true, action: "SELL" })).toBe("SELL");
+    expect(headline({ ...signal, action: "BUY" })).toBe("BUY");
+    expect(headline({ ...signal, previous: "short", stance: "flat", action: "BUY" })).toBe("EXIT");
+    expect(headline({ ...signal, previous: "long", stance: "flat", action: "SELL" })).toBe("EXIT");
+    const reversal: Signal = { ...signal, previous: "long", stance: "short", action: "SELL" };
+    expect(headline(reversal)).toBe("SELL");
+    expect(headline({ ...reversal, vetoed: true })).toBe("EXIT");
+    expect(headline({ ...reversal, held_for: "USD CPI" })).toBe("EXIT");
     expect(headline({ ...signal, held_for: "USD CPI" })).toBe("WAIT");
   });
 

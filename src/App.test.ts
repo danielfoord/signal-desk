@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App.svelte";
 import { fakeApi } from "./lib/fake";
@@ -56,6 +56,18 @@ describe("the window", () => {
     expect(fetched).toHaveBeenCalledWith("1h");
     await waitFor(() => expect(button.disabled).toBe(false));
     expect(pressed()).toBe("true");
+  });
+
+  it("never calls closing a position a buy or a sell", async () => {
+    const api = fakeApi();
+    const { watchlist } = api;
+    api.watchlist = async () => (await watchlist()).map((row, n) => (n === 1 ? { ...row, action: "BUY", exits: true } : row));
+    await open(api);
+    const log = within(await screen.findByRole("region", { name: "Signal log" }));
+    const [exit, entry] = log.getAllByRole("row").slice(1).map((row) => row.textContent);
+    expect(exit).toMatch(/● EXIT.*–$/);
+    expect(entry).toMatch(/▲ BUY.*\+2\.10%$/);
+    expect(within(screen.getByRole("complementary", { name: "Watchlist" })).getByText("● EXIT")).toBeTruthy();
   });
 
   it("carries the brand", async () => {

@@ -38,6 +38,7 @@ thead th { position: sticky; top: 0; background: var(--surface); }
 .muted { color: var(--muted); }
 .up, .BUY { color: var(--buy); }
 .down, .SELL { color: var(--sell); }
+.EXIT { color: var(--ink); }
 .HOLD { color: var(--muted); }
 .VETOED, .claude { color: var(--claude); }
 .WAIT { color: var(--warn); }

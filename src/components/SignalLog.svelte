@@ -3,7 +3,7 @@
   import type { ChartView } from "../lib/types";
 
   let { view }: { view: ChartView } = $props();
-  const marks = $derived([...view.marks].reverse());
+  const marks = $derived(view.marks.map((m) => ({ ...m, word: m.exits ? "EXIT" : m.action })).reverse());
   const intraday = $derived(view.timeframe !== "1day" && view.timeframe !== "1week");
 </script>
 
@@ -18,11 +18,11 @@
       {#each marks as m (m.time)}
         <tr>
           <td class="mono">{intraday ? moment(m.time) : isoDay(m.time)}</td>
-          <td class="l {m.action}">{badge(m.action)}</td>
+          <td class="l {m.word}">{badge(m.word)}</td>
           <td class="num">{price(m.close)}</td>
           <td class="num">{m.rsi?.toFixed(1) ?? "–"}</td>
           <td>{view.strategy}</td>
-          <td class="num {m.after_pct == null ? 'muted' : m.after_pct < 0 ? 'down' : 'up'}">{m.after_pct == null ? "pending" : percent(m.after_pct, 2)}</td>
+          <td class="num {m.after_pct == null ? 'muted' : m.after_pct < 0 ? 'down' : 'up'}">{m.exits ? "–" : m.after_pct == null ? "pending" : percent(m.after_pct, 2)}</td>
         </tr>
       {/each}
     </tbody>

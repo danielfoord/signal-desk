@@ -51,12 +51,14 @@ export const moment = (time: string): string => `${day(time)} ${clock(time)}`;
 
 /** The one word for what a signal says to do. */
 export function headline(signal: Signal): string {
+  // Before what holds back a new position: that never blocks an exit.
+  if (signal.action !== "HOLD" && !opens(signal)) return "EXIT";
   if (signal.held_for) return "WAIT";
-  if (signal.vetoed && signal.action === "HOLD") return "VETOED";
+  if (signal.vetoed) return "VETOED";
   return signal.action;
 }
 
-const SHAPES: Record<string, string> = { BUY: "▲", SELL: "▼", HOLD: "■", WAIT: "■", VETOED: "■" };
+const SHAPES: Record<string, string> = { BUY: "▲", SELL: "▼", EXIT: "●", HOLD: "■", WAIT: "■", VETOED: "■" };
 
 /** Never colour alone: the word comes with its shape. */
 export const badge = (word: string): string => `${SHAPES[word] ?? "■"} ${word}`;

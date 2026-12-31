@@ -87,9 +87,9 @@
             .map((m) => ({
               time: at(m.time),
               position: m.action === "BUY" ? ("belowBar" as const) : ("aboveBar" as const),
-              shape: m.action === "BUY" ? ("arrowUp" as const) : ("arrowDown" as const),
-              color: colour(m.action === "BUY" ? "--buy" : "--sell"),
-              text: m.action,
+              shape: m.exits ? ("circle" as const) : m.action === "BUY" ? ("arrowUp" as const) : ("arrowDown" as const),
+              color: colour(m.exits ? "--ink" : m.action === "BUY" ? "--buy" : "--sell"),
+              text: m.exits ? "EXIT" : m.action,
             })),
           ...drawn.markers.map((m) => ({
             time: at(m.time),

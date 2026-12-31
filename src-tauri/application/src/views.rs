@@ -21,6 +21,8 @@ pub struct WatchRow {
     /// The latest closes, for the small line.
     pub recent: Vec<f64>,
     pub action: Option<Action>,
+    /// Whether the action closes a position and opens none.
+    pub exits: bool,
     pub vetoed: bool,
 }
 
@@ -29,9 +31,11 @@ pub struct WatchRow {
 pub struct Mark {
     pub time: NaiveDateTime,
     pub action: Action,
+    /// Whether the action closes a position and opens none.
+    pub exits: bool,
     pub close: f64,
     pub rsi: Option<f64>,
-    /// In the direction of the signal, ten candles later, before costs. None while they haven't closed.
+    /// In the direction of the signal, ten candles later, before costs. None while they haven't closed, and for an exit.
     pub after_pct: Option<f64>,
 }
 

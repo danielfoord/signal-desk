@@ -237,6 +237,7 @@ export function fakeApi(now = Date.now()): Api {
         change_pct: n === 1 ? -0.4 : 0.7,
         recent: candles.slice(-30).map((c) => c.close),
         action: n === 0 ? "BUY" : "HOLD",
+        exits: false,
         vetoed: false,
       })),
     chart: async (symbol, timeframe) => ({
@@ -251,7 +252,10 @@ export function fakeApi(now = Date.now()): Api {
       rsi_period: 14,
       rsi: candles.map((_, i) => 50 + 18 * Math.sin(i / 9)),
       atr: 3.4,
-      marks: [{ time: candles[120]!.time, action: "BUY", close: candles[120]!.close, rsi: 55, after_pct: 2.1 }],
+      marks: [
+        { time: candles[120]!.time, action: "BUY", exits: false, close: candles[120]!.close, rsi: 55, after_pct: 2.1 },
+        { time: candles[128]!.time, action: "SELL", exits: true, close: candles[128]!.close, rsi: 48, after_pct: null },
+      ],
       signal: signal(symbol),
       backtest: stats,
       without_stop: 0,
