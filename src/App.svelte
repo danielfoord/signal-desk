@@ -65,7 +65,7 @@
   });
 </script>
 
-<div class="window">
+<div class={["window", { maximized: desk.maximized && desk.screen === "terminal" }]}>
   <TopBar {desk} bind:dark />
   <Problems {desk} />
   <div class="body">
@@ -97,6 +97,10 @@
 
 <style>
   .window { display: flex; flex-direction: column; height: 100%; }
+  /* Only the chart with its toolbar, and what went wrong. The rest is hidden, not taken away, so what was typed there stays.
+     The top bar's dialog can still be opened from the menu. */
+  .maximized :global(:is(header > :not(dialog), nav, aside, footer, .strip, section)) { display: none; }
+  .maximized > :global(header) { display: contents; }
   .body { flex: 1; min-height: 0; display: flex; }
   nav { width: 48px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 4px; padding-top: 6px; background: var(--surface); border-right: 1px solid var(--line); }
   nav button { position: relative; width: 40px; height: 40px; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--muted); }

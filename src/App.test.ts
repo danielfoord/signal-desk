@@ -70,6 +70,27 @@ describe("the window", () => {
     expect(within(screen.getByRole("complementary", { name: "Watchlist" })).getByText("● EXIT")).toBeTruthy();
   });
 
+  it("gives the chart the whole window and back, and keeps what was typed beside it", async () => {
+    await open();
+    await click("Ask Claude", "tab");
+    await fireEvent.input(screen.getByLabelText("Message Claude"), { target: { value: "levels?" } });
+    const button = screen.getByRole("button", { name: "Maximize chart" });
+    // jsdom has no styles, which hide the rest by this class.
+    const alone = () => document.querySelector(".window")!.classList.contains("maximized");
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    expect(alone()).toBe(false);
+
+    await fireEvent.click(button);
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expect(alone()).toBe(true);
+    expect(screen.getByRole("button", { name: "1H" })).toBeTruthy();
+
+    await fireEvent.click(button);
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    expect(alone()).toBe(false);
+    expect(screen.getByLabelText<HTMLInputElement>("Message Claude").value).toBe("levels?");
+  });
+
   it("carries the brand", async () => {
     await open();
     expect(screen.getByRole("img", { name: "SignalDesk mark" })).toBeTruthy();
