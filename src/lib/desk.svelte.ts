@@ -58,6 +58,8 @@ export class Desk {
   readonly readyMade = $derived(this.presets.filter((p) => !this.settings?.strategies.some((s) => s.name === p.name)));
   screen = $state<Screen>("terminal");
   tab = $state<Tab>("signal");
+  /** Whether the chart has the whole window. */
+  maximized = $state(false);
   settings = $state<T.Settings | null>(null);
   rows = $state<T.WatchRow[]>([]);
   symbol = $state("");

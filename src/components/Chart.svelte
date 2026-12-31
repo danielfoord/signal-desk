@@ -23,6 +23,8 @@
   let element: HTMLDivElement;
   /** Puts the candles that haven't closed after the others, or takes them away. */
   let grow: (live: LiveChart | null) => void = () => {};
+  /** Of the RSI pane. The legend goes by it. */
+  const RSI = 104;
   /** The last candle that is drawn. */
   let end = "";
   /** How far the chart was zoomed and scrolled, for the next one of the same candles. */
@@ -34,6 +36,7 @@
   $effect(() => {
     const of = `${view.symbol} ${view.timeframe}`;
     const colour = (name: string) => getComputedStyle(element).getPropertyValue(name).trim();
+    let size: ResizeObserver;
     const paint = () => {
       const chart = createChart(element, {
         autoSize: true,
@@ -104,7 +107,6 @@
         for (const level of [30, 70]) {
           rsi.createPriceLine({ price: level, color: colour("--line"), lineStyle: LineStyle.Dashed, lineWidth: 1, title: "" });
         }
-        chart.panes()[1]?.setHeight(104);
       }
       const drawn = overlays(drawings);
       for (const l of drawn.lines) {
@@ -147,12 +149,16 @@
         if (before.position >= 0) chart.timeScale().scrollToPosition(before.position, false);
         else if (more < before.bars) chart.timeScale().scrollToPosition(before.position - more, false);
       }
+      // The chart shares its height out by proportion. This hears of every size, the first too, right after the chart does.
+      size = new ResizeObserver(() => chart.panes()[1]?.setHeight(RSI));
+      size.observe(element);
       return chart;
     };
     const leave = (chart: IChartApi) => {
       const scale = chart.timeScale();
       const spacing = scale.options().barSpacing;
       looked = { of, end, spacing, position: scale.scrollPosition(), bars: scale.width() / spacing };
+      size.disconnect();
       chart.remove();
     };
     let chart = paint();

@@ -41,6 +41,9 @@
         </select>
       </label>
     {/if}
+    <button class="maximize quiet" aria-label="Maximize chart" aria-pressed={desk.maximized} title={desk.maximized ? "Restore" : "Maximize"} onclick={() => (desk.maximized = !desk.maximized)}>
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={desk.maximized ? "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" : "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"} /></svg>
+    </button>
   </div>
   {#if desk.agenda}<NewsStrip agenda={desk.agenda} />{/if}
   <div class="chart">
@@ -66,7 +69,7 @@
 
 <style>
   .centre { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  .toolbar { height: auto; min-height: 36px; flex-wrap: wrap; row-gap: 4px; padding-block: 4px; justify-content: flex-start; background: var(--surface); }
+  .toolbar { position: relative; padding-right: 42px; height: auto; min-height: 36px; flex-wrap: wrap; row-gap: 4px; padding-block: 4px; justify-content: flex-start; background: var(--surface); }
   .toolbar strong { font-size: 13px; }
   .market { text-transform: capitalize; }
   .rule { width: 1px; height: 18px; background: var(--line); }
@@ -77,6 +80,9 @@
   .tf[aria-pressed="true"] { background: var(--raised); font-weight: 600; }
   .toggle { height: 24px; padding: 0 8px; border-color: transparent; }
   .toggle[aria-pressed="true"] { border-color: var(--control-line); }
+  /* In the corner, also where the toolbar takes two rows. */
+  .maximize { position: absolute; top: 5px; right: 8px; display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; color: var(--muted); }
+  .maximize[aria-pressed="true"] { background: var(--raised); color: var(--ink); }
   .chart { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
   .empty { padding: 12px; }
   aside { width: 340px; flex: none; display: flex; flex-direction: column; overflow: hidden; background: var(--surface); border-left: 1px solid var(--line); }
